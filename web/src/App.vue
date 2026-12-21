@@ -593,7 +593,7 @@ function syncSectionLocation(id: SectionId) {
 
 const panel = ref<HysteriaPanelState>(createEmptyPanelState())
 const currentSection = ref<SectionId>(readInitialSection())
-const session = ref<AuthSession | null>(null)
+const session = ref<AuthSession | null>(getStoredSession())
 const appVersion = ref(import.meta.env.VITE_APP_VERSION || 'dev')
 const latestVersion = ref<string | null>(null)
 const versionUpdateAvailable = computed(() => latestVersion.value !== null)
@@ -603,7 +603,6 @@ const upgradeTargetVersion = ref<string | null>(null)
 const versionUpgradeComplete = ref(false)
 const versionUpgradeError = ref('')
 let versionReloadTimer: ReturnType<typeof setTimeout> | undefined
-const authChecked = ref(false)
 const setupStatus = ref<SetupStatus | null>(null)
 const setupSubmitting = ref(false)
 const setupError = ref('')
@@ -1763,45 +1762,39 @@ async function withBusyAction<T>(key: string, task: () => Promise<T>, successMes
 async function bootstrap() {
   loginBackgroundConfig.value = DEFAULT_LOGIN_BACKGROUND_CONFIG
   backgroundForm.value = { ...DEFAULT_LOGIN_BACKGROUND_CONFIG }
-  session.value = null
   authNotice.value = ''
 
-  try {
-    setupStatus.value = await fetchSetupStatus()
-  } catch (error) {
-    authChecked.value = true
-    loginError.value = getErrorMessage(error)
-    return
+  const [setupRes, settingsRes, sessionRes] = await Promise.allSettled([
+    fetchSetupStatus(),
+    fetchAppSettings(),
+    fetchCurrentSession(),
+  ])
+
+  if (setupRes.status === 'fulfilled') {
+    setupStatus.value = setupRes.value
+    if (setupRes.value?.requiresSetup) {
+      session.value = null
+      return
+    }
+  } else if (!session.value) {
+    loginError.value = getErrorMessage(setupRes.reason)
   }
 
-  if (setupStatus.value?.requiresSetup) {
-    authChecked.value = true
-    return
-  }
-
-  try {
-    applyPublicAppSettings(await fetchAppSettings())
-  } catch {
+  if (settingsRes.status === 'fulfilled') {
+    applyPublicAppSettings(settingsRes.value)
+  } else {
     loginBackgroundConfig.value = DEFAULT_LOGIN_BACKGROUND_CONFIG
     backgroundForm.value = { ...DEFAULT_LOGIN_BACKGROUND_CONFIG }
     applySiteTitle('Hysteria2 Panel')
   }
 
-  session.value = getStoredSession()
-
-  try {
-    const currentSession = await fetchCurrentSession()
-    session.value = currentSession
-  } catch {
-    if (!session.value) {
-      session.value = null
-    }
+  if (sessionRes.status === 'fulfilled') {
+    session.value = sessionRes.value
   }
 
   if (session.value) {
     ensureSectionAccess()
     syncSectionLocation(currentSection.value)
-    authChecked.value = true
     try {
       await loadState()
       if (hasPermission('panel.view')) {
@@ -1816,8 +1809,6 @@ async function bootstrap() {
     } catch (error) {
       showToast(getErrorMessage(error), 'error')
     }
-  } else {
-    authChecked.value = true
   }
 
   // 异步检查版本更新，不阻塞任何流程
@@ -2770,14 +2761,7 @@ async function handleSendTestNotification() {
 </script>
 
 <template>
-  <div v-if="!authChecked" class="auth-shell">
-    <section class="auth-card auth-loading">
-      <p class="eyebrow">Session Check</p>
-      <h1>正在检查登录态</h1>
-    </section>
-  </div>
-
-  <div v-else-if="setupStatus?.requiresSetup" class="auth-shell anime-auth-shell" :style="loginBackgroundStyle">
+  <div v-if="setupStatus?.requiresSetup" class="auth-shell anime-auth-shell" :style="loginBackgroundStyle">
     <section class="auth-card auth-setup-card">
       <div class="auth-header setup-header">
         <span class="auth-mark" aria-hidden="true"></span>
