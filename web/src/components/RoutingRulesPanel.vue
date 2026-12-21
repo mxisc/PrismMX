@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   batchCreateRoutingRules,
-  deleteRoutingRule,
   deleteRoutingRuleGroup,
   fetchRoutingRules,
   fetchRoutingRulesPreview,
@@ -52,7 +51,11 @@ const scopeFilter = ref<'all' | 'global' | 'user'>('all')
 const usernameFilter = ref('')
 const actionFilter = ref<'all' | RoutingRuleAction>('all')
 const keywordFilter = ref('')
-const expandedGroups = reactive<Record<string, boolean>>({})
+
+const popoverVisible = ref(false)
+const popoverPatterns = ref<string[]>([])
+const popoverStyle = ref<Record<string, string>>({})
+let popoverHideTimer: ReturnType<typeof setTimeout> | undefined
 
 const settings = ref<RoutingRuleSettings>({
   default_action: 'PROXY',
@@ -220,21 +223,55 @@ function errorMessage(error: unknown): string {
 }
 
 function visibleGroupItems(group: RoutingRuleGroup): RoutingRuleItem[] {
-  if (expandedGroups[group.key] || group.items.length <= 2) {
+  if (group.items.length <= 2) {
     return group.items
   }
   return group.items.slice(0, 2)
 }
 
-function hiddenGroupTooltip(group: RoutingRuleGroup): string {
-  return group.items
-    .slice(2)
-    .map((item) => item.pattern)
-    .join('\n')
+function clearPopoverHideTimer() {
+  if (popoverHideTimer) {
+    clearTimeout(popoverHideTimer)
+    popoverHideTimer = undefined
+  }
 }
 
-function toggleGroupExpanded(key: string) {
-  expandedGroups[key] = !expandedGroups[key]
+function showGroupPopover(event: MouseEvent, group: RoutingRuleGroup) {
+  const target = event.currentTarget as HTMLElement | null
+  if (!target) return
+  clearPopoverHideTimer()
+  const hidden = group.items.slice(2).map((item) => item.pattern)
+  if (!hidden.length) return
+  popoverPatterns.value = hidden
+
+  const rect = target.getBoundingClientRect()
+  const maxWidth = Math.min(360, window.innerWidth - 24)
+  const left = Math.min(Math.max(12, rect.left), window.innerWidth - maxWidth - 12)
+  const estimatedHeight = Math.min(240, 36 + Math.ceil(hidden.length / 2) * 32)
+  const showAbove = rect.bottom + estimatedHeight + 12 > window.innerHeight && rect.top > estimatedHeight + 12
+  const style: Record<string, string> = {
+    left: `${Math.round(left)}px`,
+    maxWidth: `${Math.round(maxWidth)}px`,
+  }
+  if (showAbove) {
+    style.bottom = `${Math.round(window.innerHeight - rect.top + 8)}px`
+  } else {
+    style.top = `${Math.round(rect.bottom + 8)}px`
+  }
+  popoverStyle.value = style
+  popoverVisible.value = true
+}
+
+function scheduleHidePopover() {
+  clearPopoverHideTimer()
+  popoverHideTimer = setTimeout(() => {
+    popoverVisible.value = false
+  }, 120)
+}
+
+function hidePopoverNow() {
+  clearPopoverHideTimer()
+  popoverVisible.value = false
 }
 
 function addPatternsFromRaw(raw: string) {
@@ -413,21 +450,6 @@ async function handleToggleGroupEnabled(group: RoutingRuleGroup, nextValue: bool
       note: group.note,
     })
     emit('notify', nextValue ? `已启用 ${group.items.length} 条规则并生效` : `已停用 ${group.items.length} 条规则并生效`, 'success')
-    await loadRules()
-  } catch (error) {
-    emit('notify', errorMessage(error), 'error')
-  } finally {
-    saving.value = false
-  }
-}
-
-async function handleDeleteSingleItem(item: RoutingRuleItem, groupSize: number) {
-  if (!props.canManage || saving.value) return
-  if (groupSize <= 1 && !window.confirm(`确认删除规则 ${item.match_type}:${item.pattern}？`)) return
-  saving.value = true
-  try {
-    await deleteRoutingRule(item.id)
-    emit('notify', `已移除 ${item.pattern} 并生效`, 'success')
     await loadRules()
   } catch (error) {
     emit('notify', errorMessage(error), 'error')
@@ -616,6 +638,10 @@ function actionLabel(action: RoutingRuleAction): string {
 onMounted(() => {
   void loadRules()
 })
+
+onBeforeUnmount(() => {
+  clearPopoverHideTimer()
+})
 </script>
 
 <template>
@@ -739,37 +765,18 @@ onMounted(() => {
                 <code class="routing-type-code">{{ group.match_type }}</code>
               </td>
               <td class="col-pattern">
-                <div class="routing-pattern-chips" :class="{ 'is-expanded': expandedGroups[group.key] }">
+                <div class="routing-pattern-chips">
                   <span v-for="item in visibleGroupItems(group)" :key="item.id" class="routing-pattern-chip" :title="item.pattern">
                     <span class="routing-chip-text">{{ item.pattern }}</span>
-                    <button
-                      v-if="canManage"
-                      type="button"
-                      class="routing-chip-remove"
-                      :disabled="saving"
-                      :aria-label="`移除 ${item.pattern}`"
-                      @click.stop="handleDeleteSingleItem(item, group.items.length)"
-                    >
-                      ×
-                    </button>
                   </span>
-                  <button
-                    v-if="group.items.length > 2 && !expandedGroups[group.key]"
-                    type="button"
+                  <span
+                    v-if="group.items.length > 2"
                     class="routing-chip-more"
-                    :title="hiddenGroupTooltip(group)"
-                    @click="toggleGroupExpanded(group.key)"
+                    @mouseenter="showGroupPopover($event, group)"
+                    @mouseleave="scheduleHidePopover"
                   >
                     +{{ group.items.length - 2 }}
-                  </button>
-                  <button
-                    v-else-if="group.items.length > 2 && expandedGroups[group.key]"
-                    type="button"
-                    class="routing-chip-more"
-                    @click="toggleGroupExpanded(group.key)"
-                  >
-                    收起
-                  </button>
+                  </span>
                 </div>
               </td>
               <td class="col-action">
@@ -886,7 +893,7 @@ onMounted(() => {
                 v-model="patternDraft"
                 type="text"
                 class="routing-tag-input"
-                :placeholder="editorPatterns.length ? '继续输入，回车或逗号添加' : '输入域名或 CIDR，回车 / 逗号 / 粘贴批量添加'"
+                :placeholder="editorPatterns.length ? '' : 'example.com 或 1.2.3.0/24'"
                 @keydown="handleTagKeydown"
                 @paste="handleTagPaste"
                 @blur="commitPatternDraft"
@@ -1111,6 +1118,21 @@ onMounted(() => {
         />
       </section>
     </div>
+    <Teleport to="body">
+      <div
+        v-if="popoverVisible"
+        class="routing-popover"
+        :style="popoverStyle"
+        @mouseenter="clearPopoverHideTimer"
+        @mouseleave="hidePopoverNow"
+      >
+        <div class="routing-popover-list">
+          <span v-for="pattern in popoverPatterns" :key="pattern" class="routing-popover-chip">
+            {{ pattern }}
+          </span>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -1489,17 +1511,12 @@ onMounted(() => {
   overflow: hidden;
 }
 
-.routing-pattern-chips.is-expanded {
-  flex-wrap: wrap;
-}
-
 .routing-pattern-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   max-width: 190px;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 9px;
   border-radius: 7px;
   border: 1px solid rgba(148, 163, 184, 0.18);
   background: rgba(15, 23, 42, 0.78);
@@ -1507,10 +1524,6 @@ onMounted(() => {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
   font-weight: 500;
-}
-
-.routing-pattern-chips.is-expanded .routing-pattern-chip {
-  max-width: 100%;
 }
 
 .routing-chip-text {
@@ -1553,6 +1566,7 @@ onMounted(() => {
   font-weight: 500;
   white-space: nowrap;
   flex: none;
+  cursor: default;
 }
 
 .routing-chip-more:hover {
@@ -1851,5 +1865,55 @@ onMounted(() => {
   .routing-modal-batch .two-up-grid {
     grid-template-columns: 1fr;
   }
+}
+</style>
+
+<style>
+.routing-popover {
+  position: fixed;
+  z-index: 90;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--panel-border-strong);
+  background: rgba(15, 23, 42, 0.96);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(12px);
+  max-height: 240px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(96, 165, 250, 0.45) var(--panel-bg-soft);
+}
+
+.routing-popover::-webkit-scrollbar {
+  width: 6px;
+}
+
+.routing-popover::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.routing-popover::-webkit-scrollbar-thumb {
+  background: rgba(96, 165, 250, 0.42);
+  border-radius: 999px;
+}
+
+.routing-popover-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.routing-popover-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(30, 41, 59, 0.85);
+  color: var(--text-strong);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  white-space: nowrap;
 }
 </style>
