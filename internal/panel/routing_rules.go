@@ -300,6 +300,30 @@ func routingMatchSpecificity(matchType string) int {
 	}
 }
 
+func compareRoutingRulePriority(a, b routingRuleRecord) bool {
+	if a.Enabled != b.Enabled {
+		return a.Enabled
+	}
+	ra, rb := routingLayerRank(a), routingLayerRank(b)
+	if ra != rb {
+		return ra < rb
+	}
+	if a.Priority != b.Priority {
+		return a.Priority < b.Priority
+	}
+	sa, sb := routingMatchSpecificity(a.MatchType), routingMatchSpecificity(b.MatchType)
+	if sa != sb {
+		return sa < sb
+	}
+	if len(a.Pattern) != len(b.Pattern) {
+		return len(a.Pattern) > len(b.Pattern)
+	}
+	if a.Pattern != b.Pattern {
+		return a.Pattern < b.Pattern
+	}
+	return a.ID < b.ID
+}
+
 func resolveEffectiveRoutingRules(rules []routingRuleRecord, username string) ([]routingRuleRecord, []routingRuleConflict) {
 	trimmedUser := strings.TrimSpace(username)
 	candidates := make([]routingRuleRecord, 0, len(rules))
@@ -314,25 +338,7 @@ func resolveEffectiveRoutingRules(rules []routingRuleRecord, username string) ([
 	}
 
 	sort.SliceStable(candidates, func(i, j int) bool {
-		a, b := candidates[i], candidates[j]
-		ra, rb := routingLayerRank(a), routingLayerRank(b)
-		if ra != rb {
-			return ra < rb
-		}
-		if a.Priority != b.Priority {
-			return a.Priority < b.Priority
-		}
-		sa, sb := routingMatchSpecificity(a.MatchType), routingMatchSpecificity(b.MatchType)
-		if sa != sb {
-			return sa < sb
-		}
-		if len(a.Pattern) != len(b.Pattern) {
-			return len(a.Pattern) > len(b.Pattern)
-		}
-		if a.Pattern != b.Pattern {
-			return a.Pattern < b.Pattern
-		}
-		return a.ID < b.ID
+		return compareRoutingRulePriority(candidates[i], candidates[j])
 	})
 
 	type matchKey struct {
@@ -642,6 +648,9 @@ func (s *routingRulesService) listAllRules(ctx context.Context) ([]routingRuleRe
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return nil, rowsErr
 	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return compareRoutingRulePriority(items[i], items[j])
+	})
 	return items, nil
 }
 

@@ -119,6 +119,42 @@ const filteredItems = computed(() => {
   })
 })
 
+function layerRank(scope: RoutingRuleScope, tier: RoutingRuleTier): number {
+  if (scope === 'global' && tier === 'force') return 1
+  if (scope === 'user') return 2
+  return 3
+}
+
+function matchSpecificity(matchType: RoutingRuleMatchType): number {
+  switch (matchType) {
+    case 'DOMAIN':
+      return 1
+    case 'IP-CIDR':
+    case 'IP-CIDR6':
+      return 2
+    case 'DOMAIN-SUFFIX':
+      return 3
+    case 'DOMAIN-KEYWORD':
+      return 4
+    default:
+      return 5
+  }
+}
+
+function compareItemPriority(a: RoutingRuleItem, b: RoutingRuleItem): number {
+  if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
+  const ra = layerRank(a.scope, a.tier)
+  const rb = layerRank(b.scope, b.tier)
+  if (ra !== rb) return ra - rb
+  if (a.priority !== b.priority) return a.priority - b.priority
+  const sa = matchSpecificity(a.match_type)
+  const sb = matchSpecificity(b.match_type)
+  if (sa !== sb) return sa - sb
+  if (a.pattern.length !== b.pattern.length) return b.pattern.length - a.pattern.length
+  if (a.pattern !== b.pattern) return a.pattern < b.pattern ? -1 : 1
+  return a.id - b.id
+}
+
 const groupedItems = computed<RoutingRuleGroup[]>(() => {
   const kw = keywordFilter.value.trim().toLowerCase()
   const groups: RoutingRuleGroup[] = []
@@ -158,15 +194,36 @@ const groupedItems = computed<RoutingRuleGroup[]>(() => {
     group.items.push(item)
   }
 
-  if (kw) {
-    for (const group of groups) {
-      group.items.sort((a, b) => {
+  for (const group of groups) {
+    group.items.sort((a, b) => {
+      if (kw) {
         const aHit = a.pattern.toLowerCase().includes(kw) ? 0 : 1
         const bHit = b.pattern.toLowerCase().includes(kw) ? 0 : 1
-        return aHit - bHit
-      })
-    }
+        if (aHit !== bHit) return aHit - bHit
+      }
+      return compareItemPriority(a, b)
+    })
   }
+
+  groups.sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
+    const ra = layerRank(a.scope, a.tier)
+    const rb = layerRank(b.scope, b.tier)
+    if (ra !== rb) return ra - rb
+    if (a.priority !== b.priority) return a.priority - b.priority
+    const sa = matchSpecificity(a.match_type)
+    const sb = matchSpecificity(b.match_type)
+    if (sa !== sb) return sa - sb
+    const aMaxLen = a.items.reduce((max, item) => Math.max(max, item.pattern.length), 0)
+    const bMaxLen = b.items.reduce((max, item) => Math.max(max, item.pattern.length), 0)
+    if (aMaxLen !== bMaxLen) return bMaxLen - aMaxLen
+    const aHead = a.items[0]?.pattern ?? ''
+    const bHead = b.items[0]?.pattern ?? ''
+    if (aHead !== bHead) return aHead < bHead ? -1 : 1
+    const aMinId = Math.min(...a.ids)
+    const bMinId = Math.min(...b.ids)
+    return aMinId - bMinId
+  })
 
   return groups
 })
