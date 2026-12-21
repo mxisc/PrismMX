@@ -87,7 +87,7 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearInterval(timer) })
 </template>
 
 <style scoped>
-.cpu-editor { width: min(680px, 100%); background: #101a2b; scrollbar-width: none; }
+.cpu-editor { width: min(680px, 100%); background: rgba(13, 21, 36, 0.8); backdrop-filter: blur(22px) saturate(150%); -webkit-backdrop-filter: blur(22px) saturate(150%); scrollbar-width: none; }
 .cpu-editor::-webkit-scrollbar { display: none; }
 .section-head h3 { overflow-wrap: anywhere; }
 .cpu-status { margin-top: 14px; color: var(--text-muted); font-size: 12px; }

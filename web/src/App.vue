@@ -56,6 +56,9 @@ import { checkVersion, upgradeVersion } from './services/versionService'
 import {
   buildLoginBackgroundUrl,
   DEFAULT_LOGIN_BACKGROUND_CONFIG,
+  readCachedConsoleBackgroundUrl,
+  sanitizeBackgroundUrl,
+  writeCachedConsoleBackgroundUrl,
 } from './services/loginBackgroundService'
 import type {
   AdminRole,
@@ -726,6 +729,7 @@ const systemSettingsForm = ref<SystemSettings>({
   public_api_base_url: '',
   site_icon_url: '',
   login_background_url: '',
+  console_background_url: '',
   mock_panel_enabled: false,
   mock_node_count: 6,
   mock_user_count: 32,
@@ -761,6 +765,8 @@ const userForm = ref<UserEditorForm>(createEmptyUserForm())
 const adminForm = ref<AdminEditorForm>(createEmptyAdminForm())
 const loginBackgroundConfig = ref<LoginBackgroundConfig>(DEFAULT_LOGIN_BACKGROUND_CONFIG)
 const backgroundForm = ref<LoginBackgroundConfig>({ ...DEFAULT_LOGIN_BACKGROUND_CONFIG })
+const appliedConsoleBackgroundUrl = ref(readCachedConsoleBackgroundUrl())
+const previewTarget = ref<'console' | 'login'>('console')
 const nodePrivateKeyFile = ref<File | null>(null)
 const nodePrivateKeyInput = ref<HTMLInputElement | null>(null)
 
@@ -1001,6 +1007,22 @@ const backgroundPreviewStyle = computed(() => {
   }
 })
 
+const consoleShellStyle = computed(() => {
+  const url = sanitizeBackgroundUrl(appliedConsoleBackgroundUrl.value)
+  if (!url) return {}
+  return {
+    backgroundImage: `linear-gradient(135deg, rgba(6, 11, 22, 0.52), rgba(8, 15, 28, 0.68)), url("${url}")`,
+  }
+})
+
+const consolePreviewStyle = computed(() => {
+  const url = sanitizeBackgroundUrl(systemSettingsForm.value.console_background_url)
+  if (!url) return {}
+  return {
+    backgroundImage: `linear-gradient(135deg, rgba(6, 11, 22, 0.48), rgba(8, 15, 28, 0.66)), url("${url}")`,
+  }
+})
+
 function applySiteIcon(url: string) {
   if (typeof document === 'undefined') return
   const existing = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
@@ -1026,6 +1048,9 @@ function applyPublicAppSettings(settings: PublicAppSettings) {
   } satisfies LoginBackgroundConfig
   loginBackgroundConfig.value = nextBackground
   backgroundForm.value = { ...nextBackground }
+  const nextConsoleBg = sanitizeBackgroundUrl(settings.console_background_url)
+  appliedConsoleBackgroundUrl.value = nextConsoleBg
+  writeCachedConsoleBackgroundUrl(nextConsoleBg)
 }
 
 function clearToast() {
@@ -2673,6 +2698,7 @@ function buildSystemSettingsPayload(): SystemSettings {
     public_api_base_url: systemSettingsForm.value.public_api_base_url.trim(),
     site_icon_url: systemSettingsForm.value.site_icon_url.trim(),
     login_background_url: backgroundForm.value.customUrl.trim(),
+    console_background_url: systemSettingsForm.value.console_background_url.trim(),
     mock_panel_enabled: Boolean(systemSettingsForm.value.mock_panel_enabled),
     mock_node_count: Number(systemSettingsForm.value.mock_node_count) || 6,
     mock_user_count: Number(systemSettingsForm.value.mock_user_count) || 32,
@@ -2715,6 +2741,7 @@ async function handleSaveLoginBackground() {
 
 async function handleResetLoginBackground() {
   backgroundForm.value = { ...DEFAULT_LOGIN_BACKGROUND_CONFIG }
+  systemSettingsForm.value.console_background_url = ''
   systemSettingsForm.value = await withBusyAction(
     'system-settings',
     () => updateSystemSettings(buildSystemSettingsPayload()),
@@ -2968,7 +2995,7 @@ async function handleSendTestNotification() {
     </section>
   </div>
 
-  <div v-else class="shell">
+  <div v-else class="shell" :class="{ 'has-console-bg': Boolean(appliedConsoleBackgroundUrl) }" :style="consoleShellStyle">
     <Transition name="toast">
       <div v-if="toastMessage" class="toast-wrap" aria-live="polite">
         <div class="toast" :class="toastType === 'error' ? 'toast-error' : 'toast-success'">
@@ -3715,7 +3742,7 @@ async function handleSendTestNotification() {
               <article class="card appearance-config-card">
                 <div class="section-head section-head-wrap">
                   <div>
-                    <p class="eyebrow">登录页背景</p>
+                    <p class="eyebrow">页面背景</p>
                     <h3>视觉配置</h3>
                   </div>
                   <div class="hero-actions">
@@ -3726,12 +3753,21 @@ async function handleSendTestNotification() {
 
                 <div class="background-config-grid appearance-form-grid">
                   <label class="config-field wide-field">
-                    <span class="meta-label">背景图片 URL</span>
+                    <span class="meta-label">登录页背景图 URL</span>
                     <input
                       v-model="backgroundForm.customUrl"
                       class="background-select"
                       type="text"
-                      placeholder="https://example.com/background.jpg"
+                      placeholder="https://example.com/login-bg.jpg"
+                    />
+                  </label>
+                  <label class="config-field wide-field">
+                    <span class="meta-label">管理后台背景图 URL</span>
+                    <input
+                      v-model="systemSettingsForm.console_background_url"
+                      class="background-select"
+                      type="text"
+                      placeholder="https://example.com/console-bg.jpg"
                     />
                   </label>
                 </div>
@@ -3844,11 +3880,33 @@ async function handleSendTestNotification() {
                 <div class="section-head section-head-wrap">
                   <div>
                     <p class="eyebrow">实时预览</p>
-                    <h3>登录页效果</h3>
+                    <h3>{{ previewTarget === 'console' ? '管理后台效果' : '登录页效果' }}</h3>
+                  </div>
+                  <div class="preview-target-tabs">
+                    <button type="button" class="preview-target-btn" :class="{ active: previewTarget === 'console' }" @click="previewTarget = 'console'">后台</button>
+                    <button type="button" class="preview-target-btn" :class="{ active: previewTarget === 'login' }" @click="previewTarget = 'login'">登录页</button>
                   </div>
                 </div>
 
-                <div class="login-background-preview appearance-login-preview" :style="backgroundPreviewStyle">
+                <div v-if="previewTarget === 'console'" class="console-background-preview appearance-login-preview" :style="consolePreviewStyle">
+                  <div class="console-preview-sidebar">
+                    <span class="console-preview-brand">{{ appearanceSiteTitle }}</span>
+                    <i class="console-preview-nav active"></i>
+                    <i class="console-preview-nav"></i>
+                    <i class="console-preview-nav"></i>
+                  </div>
+                  <div class="console-preview-main">
+                    <div class="console-preview-bar"></div>
+                    <div class="console-preview-metrics">
+                      <div></div>
+                      <div></div>
+                      <div></div>
+                    </div>
+                    <div class="console-preview-panel"></div>
+                  </div>
+                </div>
+
+                <div v-else class="login-background-preview appearance-login-preview" :style="backgroundPreviewStyle">
                   <div class="preview-login-card appearance-preview-login-card">
                     <div class="appearance-preview-brand">
                       <img

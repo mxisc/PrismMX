@@ -410,6 +410,7 @@ export interface SystemSettings {
   public_api_base_url: string
   site_icon_url: string
   login_background_url: string
+  console_background_url: string
   mock_panel_enabled: boolean
   mock_node_count: number
   mock_user_count: number
@@ -430,6 +431,7 @@ export interface PublicAppSettings {
   site_title: string
   site_icon_url: string
   login_background_url: string
+  console_background_url: string
 }
 
 export interface UserSubscriptionInfo {

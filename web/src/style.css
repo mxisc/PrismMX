@@ -3,11 +3,13 @@
   color: #e5edf6;
   background: #0b111c;
   --page-bg: #0b111c;
-  --panel-bg: #101826;
-  --panel-bg-strong: #131d2c;
-  --panel-bg-soft: #0f1724;
-  --panel-border: rgba(148, 163, 184, 0.14);
-  --panel-border-strong: rgba(148, 163, 184, 0.22);
+  --panel-bg: rgba(14, 22, 36, 0.58);
+  --panel-bg-strong: rgba(18, 29, 48, 0.72);
+  --panel-bg-soft: rgba(11, 19, 33, 0.46);
+  --panel-border: rgba(226, 232, 240, 0.14);
+  --panel-border-strong: rgba(226, 232, 240, 0.24);
+  --glass-blur: blur(18px) saturate(145%);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --text-main: #e5edf6;
   --text-strong: #f8fafc;
   --text-muted: #91a1b6;
@@ -433,8 +435,8 @@ button {
   padding: 16px 18px;
   border: 1px solid var(--panel-border);
   border-radius: 16px;
-  background: var(--panel-bg-soft);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  background: rgba(18, 29, 48, 0.46);
+  box-shadow: var(--glass-highlight);
 }
 
 .error-text {
@@ -465,6 +467,17 @@ button {
   height: 100vh;
   min-height: 100vh;
   overflow: hidden;
+  background:
+    radial-gradient(circle at 14% 12%, rgba(79, 140, 255, 0.16), transparent 36%),
+    radial-gradient(circle at 86% 18%, rgba(56, 189, 248, 0.12), transparent 32%),
+    radial-gradient(circle at 72% 88%, rgba(99, 102, 241, 0.12), transparent 38%),
+    var(--page-bg);
+}
+
+.shell.has-console-bg {
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
 }
 
 .sidebar-top {
@@ -480,8 +493,8 @@ button {
   text-align: center;
   border: 1px solid var(--panel-border);
   border-radius: 16px;
-  background: var(--panel-bg-strong);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  background: rgba(18, 29, 48, 0.46);
+  box-shadow: var(--glass-highlight);
   overflow: hidden;
 }
 
@@ -505,8 +518,9 @@ button {
   min-height: 0;
   padding: 32px 24px 30px;
   border-right: 1px solid var(--panel-border);
-  background: rgba(11, 17, 28, 0.96);
-  backdrop-filter: blur(14px);
+  background: rgba(9, 15, 26, 0.52);
+  backdrop-filter: blur(22px) saturate(155%);
+  -webkit-backdrop-filter: blur(22px) saturate(155%);
   overflow: hidden;
 }
 
@@ -547,7 +561,7 @@ button {
   color: #c9d4e3;
   border: 1px solid var(--panel-border);
   border-radius: 10px;
-  background: rgba(15, 23, 36, 0.84);
+  background: rgba(15, 24, 40, 0.46);
   transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
 }
 
@@ -555,7 +569,7 @@ button {
 .secondary:hover {
   color: var(--text-strong);
   border-color: var(--accent-border);
-  background: rgba(20, 31, 48, 0.95);
+  background: rgba(24, 38, 60, 0.68);
 }
 
 .nav-item.active {
@@ -636,9 +650,10 @@ button {
   padding: 14px 16px;
   border: 1px solid rgba(148, 163, 184, 0.2);
   border-radius: 16px;
-  background: rgba(15, 23, 42, 0.94);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(18px);
+  background: rgba(13, 21, 36, 0.78);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28), var(--glass-highlight);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
   pointer-events: auto;
 }
 
@@ -738,10 +753,12 @@ button {
   max-height: min(88vh, 960px);
   overflow: auto;
   padding: 24px;
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--panel-border-strong);
   border-radius: 24px;
-  background: rgba(15, 23, 42, 0.96);
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.4);
+  background: rgba(13, 21, 36, 0.78);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 .confirm-modal-card {
@@ -774,7 +791,9 @@ button {
   border: 1px solid var(--panel-border);
   border-radius: 14px;
   background: var(--panel-bg);
-  box-shadow: var(--shadow-panel);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-panel), var(--glass-highlight);
 }
 
 .hero-card {
@@ -1865,7 +1884,9 @@ button {
   overflow: auto;
   border-radius: 18px;
   border: 1px solid rgba(148, 163, 184, 0.16);
-  background: #050b14;
+  background: rgba(5, 11, 20, 0.66);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   color: #dbeafe;
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
   font-size: 13px;
@@ -2498,6 +2519,127 @@ button {
 
 /* Native numeric controls follow the console dark theme. */
 input[type="number"] { color-scheme: dark; }
+
+select option {
+  background: #0f172a;
+  color: #e5edf6;
+}
+
+.preview-target-tabs {
+  display: inline-flex;
+  padding: 3px;
+  gap: 3px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: rgba(11, 19, 33, 0.56);
+}
+
+.preview-target-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-radius: 7px;
+  background: transparent;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.preview-target-btn.active {
+  color: var(--text-strong);
+  background: var(--accent-soft);
+}
+
+.console-background-preview {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 10px;
+  min-height: 220px;
+  padding: 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 18% 15%, rgba(79, 140, 255, 0.24), transparent 44%),
+    radial-gradient(circle at 88% 82%, rgba(56, 189, 248, 0.18), transparent 46%),
+    #0b111c;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+  overflow: hidden;
+}
+
+.console-preview-sidebar {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid rgba(226, 232, 240, 0.14);
+  border-radius: 10px;
+  background: rgba(9, 15, 26, 0.52);
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+}
+
+.console-preview-brand {
+  display: block;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-preview-nav {
+  display: block;
+  height: 14px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.console-preview-nav.active {
+  background: rgba(79, 140, 255, 0.34);
+  border: 1px solid rgba(79, 140, 255, 0.45);
+}
+
+.console-preview-main {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+}
+
+.console-preview-bar {
+  height: 28px;
+  border: 1px solid rgba(226, 232, 240, 0.14);
+  border-radius: 10px;
+  background: rgba(14, 22, 36, 0.56);
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+}
+
+.console-preview-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.console-preview-metrics div {
+  height: 44px;
+  border: 1px solid rgba(226, 232, 240, 0.14);
+  border-radius: 10px;
+  background: rgba(14, 22, 36, 0.56);
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+}
+
+.console-preview-panel {
+  height: 106px;
+  border: 1px solid rgba(226, 232, 240, 0.14);
+  border-radius: 10px;
+  background: rgba(14, 22, 36, 0.56);
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+}
 
 /* Keep the arrow inset consistent across native single-select controls. */
 select:not([multiple]):not([size]) {

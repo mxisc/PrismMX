@@ -15,6 +15,7 @@ const (
 	settingSiteIconURL             = "site_icon_url"
 	settingPublicAPIBaseURL        = "public_api_base_url"
 	settingLoginBackgroundURL      = "login_background_url"
+	settingConsoleBackgroundURL    = "console_background_url"
 	settingMockPanelEnabled        = "mock_panel_enabled"
 	settingMockNodeCount           = "mock_node_count"
 	settingMockUserCount           = "mock_user_count"
@@ -118,6 +119,7 @@ func (s *systemSettingsStore) ensureDefaults(ctx context.Context, cfg Config) er
 		settingSiteIconURL:             cfg.SiteIconURL,
 		settingPublicAPIBaseURL:        normalizePublicAPIBaseURL(cfg.PublicAPIBaseURL),
 		settingLoginBackgroundURL:      "",
+		settingConsoleBackgroundURL:    "",
 		settingMockPanelEnabled:        strconv.FormatBool(cfg.MockPanel),
 		settingMockNodeCount:           strconv.Itoa(cfg.MockNodeCount),
 		settingMockUserCount:           strconv.Itoa(cfg.MockUserCount),
@@ -305,6 +307,14 @@ func (s *systemSettingsStore) applyToConfig(ctx context.Context, cfg *Config) er
 
 func (s *systemSettingsStore) loginBackgroundURL(ctx context.Context) string {
 	value, ok, err := s.get(ctx, settingLoginBackgroundURL)
+	if err != nil || !ok {
+		return ""
+	}
+	return value
+}
+
+func (s *systemSettingsStore) consoleBackgroundURL(ctx context.Context) string {
+	value, ok, err := s.get(ctx, settingConsoleBackgroundURL)
 	if err != nil || !ok {
 		return ""
 	}

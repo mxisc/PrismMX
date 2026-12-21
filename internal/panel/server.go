@@ -326,6 +326,7 @@ func (a *App) handleHealthz(writer http.ResponseWriter, request *http.Request) {
 func (a *App) handleAppSettings(writer http.ResponseWriter, request *http.Request) {
 	appSettings := a.config.AppSettings()
 	appSettings["login_background_url"] = a.settings.loginBackgroundURL(request.Context())
+	appSettings["console_background_url"] = a.settings.consoleBackgroundURL(request.Context())
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{
 		Success: true,
 		Data:    appSettings,
@@ -963,6 +964,7 @@ func (a *App) handleSystemSettings(writer http.ResponseWriter, request *http.Req
 	}
 	settings := a.config.SystemSettings()
 	settings["login_background_url"] = a.settings.loginBackgroundURL(request.Context())
+	settings["console_background_url"] = a.settings.consoleBackgroundURL(request.Context())
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: settings})
 }
 
@@ -989,6 +991,7 @@ func (a *App) handleUpdateSystemSettings(writer http.ResponseWriter, request *ht
 	}
 	a.config.SiteIconURL = toTrimmedString(payload["site_icon_url"])
 	loginBackgroundURL := toTrimmedString(payload["login_background_url"])
+	consoleBackgroundURL := toTrimmedString(payload["console_background_url"])
 	a.config.MockPanel = toBool(payload["mock_panel_enabled"], a.config.MockPanel)
 	a.config.MockNodeCount = boundedInt(payload["mock_node_count"], 1, 200, a.config.MockNodeCount)
 	a.config.MockUserCount = boundedInt(payload["mock_user_count"], 1, 5000, a.config.MockUserCount)
@@ -1018,6 +1021,10 @@ func (a *App) handleUpdateSystemSettings(writer http.ResponseWriter, request *ht
 		return
 	}
 	if err := a.settings.set(request.Context(), settingLoginBackgroundURL, loginBackgroundURL); err != nil {
+		writeError(writer, http.StatusInternalServerError, "背景图配置保存失败")
+		return
+	}
+	if err := a.settings.set(request.Context(), settingConsoleBackgroundURL, consoleBackgroundURL); err != nil {
 		writeError(writer, http.StatusInternalServerError, "背景图配置保存失败")
 		return
 	}
@@ -1081,13 +1088,15 @@ func (a *App) handleUpdateSystemSettings(writer http.ResponseWriter, request *ht
 		"site_title":           a.config.SiteTitle,
 		"public_api_base_url":  a.config.PublicAPIBaseURL,
 		"site_icon_url":        a.config.SiteIconURL,
-		"login_background_url": loginBackgroundURL,
-		"mock_panel_enabled":   a.config.MockPanel,
-		"mock_node_count":      a.config.MockNodeCount,
-		"mock_user_count":      a.config.MockUserCount,
+		"login_background_url":   loginBackgroundURL,
+		"console_background_url": consoleBackgroundURL,
+		"mock_panel_enabled":     a.config.MockPanel,
+		"mock_node_count":        a.config.MockNodeCount,
+		"mock_user_count":        a.config.MockUserCount,
 	})
 	settings := a.config.SystemSettings()
 	settings["login_background_url"] = loginBackgroundURL
+	settings["console_background_url"] = consoleBackgroundURL
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: settings})
 }
 

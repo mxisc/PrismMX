@@ -1413,7 +1413,9 @@ onBeforeUnmount(() => {
   top: 0;
   z-index: 2;
   padding: 11px 14px;
-  background: #111b2e;
+  background: rgba(14, 23, 39, 0.82);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--panel-border-strong);
   font-size: 12px;
   font-weight: 600;

@@ -48,7 +48,7 @@ onBeforeUnmount(() => dialog.value?.close())
 </template>
 
 <style scoped>
-.version-update-dialog { width: min(440px, calc(100vw - 32px)); margin: auto; padding: 24px; border-radius: 18px; background: var(--panel-bg); color: var(--text-main); }
+.version-update-dialog { width: min(440px, calc(100vw - 32px)); margin: auto; padding: 24px; border-radius: 18px; background: rgba(13, 21, 36, 0.8); backdrop-filter: blur(22px) saturate(150%); -webkit-backdrop-filter: blur(22px) saturate(150%); color: var(--text-main); }
 .version-update-dialog::backdrop { background: rgba(2, 6, 23, .68); backdrop-filter: blur(6px); }
 .version-dialog-heading { display: flex; align-items: center; gap: 12px; }
 .version-dialog-heading h3 { margin: 0; font-size: 18px; font-weight: 600; }
