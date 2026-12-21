@@ -1,15 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"mxinhy/internal/nodemonitor"
-	"net"
-	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -165,15 +159,13 @@ func sampleRates(previous, next systemSample) nodemonitor.Metrics {
 	return m
 }
 
-// Collection and upload have separate workers and a bounded retry queue. Slow or
-// unavailable panels cannot block sampling, heartbeat, or command processing.
+// Collection runs locally on a 5s cadence; samples are buffered in memory and flushed
+// in batches inside the heartbeat request instead of firing a separate HTTP loop.
 func (a *agent) startMonitoring(ctx context.Context) {
 	a.startMonitorWorkers(ctx, readSystemSample, monitorInterval)
 }
 
 func (a *agent) startMonitorWorkers(ctx context.Context, collect func() (systemSample, error), interval time.Duration) {
-	queue := make(chan nodemonitor.Metrics, monitorBufferSize)
-	go a.runMonitorUploader(ctx, queue, &http.Client{Timeout: 4 * time.Second}, time.Second)
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -192,20 +184,12 @@ func (a *agent) startMonitorWorkers(ctx context.Context, collect func() (systemS
 				previous = s
 				a.monitorMu.Lock()
 				a.latestMetrics = &m
-				a.monitorMu.Unlock()
-				select {
-				case queue <- m:
-				default:
+				a.pendingMetrics = append(a.pendingMetrics, m)
+				if len(a.pendingMetrics) > monitorBufferSize {
 					warn("monitor buffer full; oldest queued sample discarded")
-					select {
-					case <-queue:
-					default:
-					}
-					select {
-					case queue <- m:
-					default:
-					}
+					a.pendingMetrics = append([]nodemonitor.Metrics(nil), a.pendingMetrics[len(a.pendingMetrics)-monitorBufferSize:]...)
 				}
+				a.monitorMu.Unlock()
 			} else {
 				warn("monitor collection failed; next sample will retry")
 			}
@@ -218,64 +202,48 @@ func (a *agent) startMonitorWorkers(ctx context.Context, collect func() (systemS
 	}()
 }
 
-func (a *agent) runMonitorUploader(ctx context.Context, queue <-chan nodemonitor.Metrics, client *http.Client, retryDelay time.Duration) {
-	var lastWarning time.Time
-	warn := func(message string) {
-		if time.Since(lastWarning) >= time.Minute {
-			writeLog("warn", "%s", message)
-			lastWarning = time.Now()
+func (a *agent) drainPendingMetrics() []nodemonitor.Metrics {
+	now := time.Now()
+	a.monitorMu.Lock()
+	defer a.monitorMu.Unlock()
+	if len(a.pendingMetrics) == 0 {
+		return nil
+	}
+	batch := make([]nodemonitor.Metrics, 0, len(a.pendingMetrics))
+	for _, m := range a.pendingMetrics {
+		if now.Sub(time.UnixMilli(m.SampledAtMS)) < monitorRetention {
+			batch = append(batch, m)
 		}
 	}
-	for {
-		var m nodemonitor.Metrics
-		select {
-		case <-ctx.Done():
-			return
-		case next, ok := <-queue:
-			if !ok {
-				return
-			}
-			m = next
-		}
-		failed := false
-		delay := retryDelay
-		for {
-			if ctx.Err() != nil {
-				return
-			}
-			// Leave room for transport delay before the panel's one-minute age limit.
-			if time.Since(time.UnixMilli(m.SampledAtMS)) >= monitorRetention {
-				warn("monitor sample expired before delivery; sample discarded")
-				break
-			}
-			err := a.uploadMetrics(ctx, client, m)
-			if err == nil {
-				if failed {
-					writeLog("info", "monitor upload recovered; buffered samples are being delivered")
-				}
-				break
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			failed = true
-			// Never log raw transport errors: they can contain addresses or credentials.
-			warn(fmt.Sprintf("monitor upload failed (%s); sample retained for retry", err))
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-			if delay < 5*retryDelay {
-				delay *= 2
-				if delay > 5*retryDelay {
-					delay = 5 * retryDelay
-				}
-			}
+	a.pendingMetrics = nil
+	if len(batch) == 0 {
+		return nil
+	}
+	return batch
+}
+
+func (a *agent) requeuePendingMetrics(batch []nodemonitor.Metrics) {
+	if len(batch) == 0 {
+		return
+	}
+	now := time.Now()
+	a.monitorMu.Lock()
+	defer a.monitorMu.Unlock()
+	merged := make([]nodemonitor.Metrics, 0, len(batch)+len(a.pendingMetrics))
+	for _, m := range batch {
+		if now.Sub(time.UnixMilli(m.SampledAtMS)) < monitorRetention {
+			merged = append(merged, m)
 		}
 	}
+	for _, m := range a.pendingMetrics {
+		if now.Sub(time.UnixMilli(m.SampledAtMS)) < monitorRetention {
+			merged = append(merged, m)
+		}
+	}
+	if len(merged) > monitorBufferSize {
+		merged = merged[len(merged)-monitorBufferSize:]
+	}
+	a.pendingMetrics = merged
 }
 
 func (a *agent) monitoringSnapshot() *nodemonitor.Metrics {
@@ -286,37 +254,4 @@ func (a *agent) monitoringSnapshot() *nodemonitor.Metrics {
 	}
 	copy := *a.latestMetrics
 	return &copy
-}
-
-func (a *agent) uploadMetrics(ctx context.Context, client *http.Client, m nodemonitor.Metrics) error {
-	body, e := json.Marshal(m)
-	if e != nil {
-		return errors.New("invalid monitor payload")
-	}
-	req, e := http.NewRequestWithContext(ctx, http.MethodPost, a.panelAPIBaseURL()+"/agent/metrics", bytes.NewReader(body))
-	if e != nil {
-		return errors.New("invalid panel endpoint")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	addAgentAuthHeaders(req, a.cfg.AgentID, a.cfg.AgentSecret, body)
-	finishDiagnostic := a.diagnoseRequest(req, "metrics")
-	res, e := client.Do(req)
-	status := 0
-	if res != nil {
-		status = res.StatusCode
-	}
-	finishDiagnostic(status, e)
-	if e != nil {
-		var networkError net.Error
-		if errors.As(e, &networkError) && networkError.Timeout() {
-			return errors.New("transport timeout")
-		}
-		return errors.New("transport failure")
-	}
-	defer res.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", res.StatusCode)
-	}
-	return nil
 }

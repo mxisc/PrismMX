@@ -52,13 +52,14 @@ CREATE TABLE IF NOT EXISTS server_nodes (
     obfs_password VARCHAR(255) NOT NULL,
     obfs_enabled TINYINT(1) NOT NULL DEFAULT 1,
     disable_loss_compensation TINYINT(1) NOT NULL DEFAULT 0,
+    masquerade_type ENUM('proxy', 'string') NOT NULL DEFAULT 'proxy',
     masquerade_url VARCHAR(255) NOT NULL DEFAULT 'https://www.cloudflare.com',
     bandwidth_up_mbps INT NOT NULL DEFAULT 200,
     bandwidth_down_mbps INT NOT NULL DEFAULT 200,
     udp_buffer_mb INT NOT NULL DEFAULT 0,
     manage_mode ENUM('agent', 'ssh') NOT NULL DEFAULT 'agent',
     agent_enabled TINYINT(1) NOT NULL DEFAULT 1,
-    agent_report_interval_seconds INT NOT NULL DEFAULT 2,
+    agent_report_interval_seconds INT NOT NULL DEFAULT 10,
     agent_task_poll_interval_seconds INT NOT NULL DEFAULT 1,
     watchdog_interval_seconds INT NOT NULL DEFAULT 30,
     agent_install_path VARCHAR(255) NOT NULL DEFAULT '/usr/local/bin/mxinhy-agent',
@@ -141,6 +142,7 @@ CREATE TABLE IF NOT EXISTS node_traffic_history (
     online_count INT UNSIGNED NOT NULL DEFAULT 0,
     recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_node_recorded (node_id, recorded_at),
+    INDEX idx_node_traffic_history_recorded_at (recorded_at),
     CONSTRAINT fk_node_traffic_history_node FOREIGN KEY (node_id) REFERENCES server_nodes(id) ON DELETE CASCADE
 );
 
@@ -152,7 +154,7 @@ CREATE TABLE IF NOT EXISTS node_agents (
     status ENUM('pending', 'online', 'offline', 'error') NOT NULL DEFAULT 'pending',
     version VARCHAR(32) NOT NULL DEFAULT '',
     capabilities_json JSON NULL,
-    report_interval_seconds INT NOT NULL DEFAULT 2,
+    report_interval_seconds INT NOT NULL DEFAULT 10,
     task_poll_interval_seconds INT NOT NULL DEFAULT 1,
     installed_at DATETIME NULL,
     last_seen_at DATETIME NULL,

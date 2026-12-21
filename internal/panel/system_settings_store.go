@@ -35,9 +35,12 @@ const (
 	settingSMTPFromEmail           = "smtp_from_email"
 	settingSMTPFromName            = "smtp_from_name"
 	settingSMTPNotifyEmail         = "smtp_notify_email"
-	settingRoutingDefaultAction    = "routing_default_action"
-	settingRoutingBypassPrivate    = "routing_bypass_private"
-	settingRoutingUpdateIntervalHours = "routing_update_interval_hours"
+	settingRoutingDefaultAction        = "routing_default_action"
+	settingRoutingBypassPrivate        = "routing_bypass_private"
+	settingRoutingUpdateIntervalHours  = "routing_update_interval_hours"
+	settingRetentionAgentTasksDays     = "retention_agent_tasks_days"
+	settingRetentionTrafficHistoryDays = "retention_traffic_history_days"
+	settingRetentionAuditLogsDays      = "retention_audit_logs_days"
 )
 
 type systemSettingsStore struct {
@@ -137,9 +140,12 @@ func (s *systemSettingsStore) ensureDefaults(ctx context.Context, cfg Config) er
 		settingSMTPFromEmail:           cfg.SMTPFromEmail,
 		settingSMTPFromName:            cfg.SMTPFromName,
 		settingSMTPNotifyEmail:         cfg.SMTPNotifyEmail,
-		settingRoutingDefaultAction:    "PROXY",
-		settingRoutingBypassPrivate:    "true",
+		settingRoutingDefaultAction:       "PROXY",
+		settingRoutingBypassPrivate:       "true",
 		settingRoutingUpdateIntervalHours: "24",
+		settingRetentionAgentTasksDays:    "7",
+		settingRetentionTrafficHistoryDays: "90",
+		settingRetentionAuditLogsDays:     "180",
 	}
 	for key, value := range defaults {
 		if err := s.setIfMissing(ctx, key, value); err != nil {
@@ -278,6 +284,21 @@ func (s *systemSettingsStore) applyToConfig(ctx context.Context, cfg *Config) er
 		return err
 	} else if ok {
 		cfg.SMTPNotifyEmail = value
+	}
+	if value, ok, err := s.get(ctx, settingRetentionAgentTasksDays); err != nil {
+		return err
+	} else if ok {
+		cfg.RetentionAgentTasksDays = boundedInt(value, 1, 365, 7)
+	}
+	if value, ok, err := s.get(ctx, settingRetentionTrafficHistoryDays); err != nil {
+		return err
+	} else if ok {
+		cfg.RetentionTrafficHistoryDays = boundedInt(value, 7, 3650, 90)
+	}
+	if value, ok, err := s.get(ctx, settingRetentionAuditLogsDays); err != nil {
+		return err
+	} else if ok {
+		cfg.RetentionAuditLogsDays = boundedInt(value, 7, 3650, 180)
 	}
 	return nil
 }

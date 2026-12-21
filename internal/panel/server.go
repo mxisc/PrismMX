@@ -3,11 +3,14 @@ package panel
 import (
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"mxinhy/internal/nodemonitor"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -127,7 +130,7 @@ func NewServer(config Config, logger *PanelLogger) (*http.Server, error) {
 		Handler:           app.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      45 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	server.RegisterOnShutdown(app.shutdown)
@@ -204,20 +207,28 @@ func (a *App) syncTrafficUsageForAllNodes(ctx context.Context) {
 		return
 	}
 
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
 	for _, node := range nodes {
 		select {
 		case <-ctx.Done():
+			wg.Wait()
 			return
-		default:
+		case sem <- struct{}{}:
 		}
-
-		syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		_, err := a.hysteria.syncTrafficUsage(syncCtx, true, node.ID)
-		cancel()
-		if err != nil && a.logger != nil {
-			a.logger.Errorf("background traffic sync node %d failed: %v", node.ID, err)
-		}
+		wg.Add(1)
+		go func(nodeID int64) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			syncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			_, err := a.hysteria.syncTrafficUsage(syncCtx, true, nodeID)
+			cancel()
+			if err != nil && a.logger != nil {
+				a.logger.Errorf("background traffic sync node %d failed: %v", nodeID, err)
+			}
+		}(node.ID)
 	}
+	wg.Wait()
 }
 
 func (a *App) routes() http.Handler {
@@ -357,16 +368,11 @@ func (a *App) handleSubscription(writer http.ResponseWriter, request *http.Reque
 			writeError(writer, http.StatusForbidden, "订阅链接无效或当前没有可用节点")
 			return
 		}
+		contentType := "text/yaml; charset=utf-8"
 		if strings.EqualFold(format, "text") {
-			writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		} else {
-			writer.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+			contentType = "text/plain; charset=utf-8"
 		}
-		if updateHours > 0 {
-			writer.Header().Set("profile-update-interval", strconv.Itoa(updateHours))
-		}
-		writer.Header().Set("Cache-Control", "no-store, private")
-		_, _ = writer.Write([]byte(content))
+		writeCachedTextResponse(writer, request, contentType, content, updateHours)
 		return
 	}
 
@@ -387,16 +393,47 @@ func (a *App) handleSubscription(writer http.ResponseWriter, request *http.Reque
 		writeError(writer, http.StatusForbidden, "订阅链接无效或当前没有可用节点")
 		return
 	}
+	contentType := "text/plain; charset=utf-8"
 	if format == subscriptionFormatClash {
-		writer.Header().Set("Content-Type", "text/yaml; charset=utf-8")
-		if updateHours > 0 {
-			writer.Header().Set("profile-update-interval", strconv.Itoa(updateHours))
-		}
+		contentType = "text/yaml; charset=utf-8"
 	} else {
-		writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		updateHours = 0
 	}
-	writer.Header().Set("Cache-Control", "no-store, private")
+	writeCachedTextResponse(writer, request, contentType, content, updateHours)
+}
+
+func writeCachedTextResponse(writer http.ResponseWriter, request *http.Request, contentType string, content string, updateHours int) {
+	sum := sha256.Sum256([]byte(content))
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	writer.Header().Set("ETag", etag)
+	writer.Header().Set("Cache-Control", "private, no-cache")
+	if updateHours > 0 {
+		writer.Header().Set("profile-update-interval", strconv.Itoa(updateHours))
+	}
+	if etagMatches(request.Header.Get("If-None-Match"), etag) {
+		writer.WriteHeader(http.StatusNotModified)
+		return
+	}
+	writer.Header().Set("Content-Type", contentType)
 	_, _ = writer.Write([]byte(content))
+}
+
+func etagMatches(header string, current string) bool {
+	trimmed := strings.TrimSpace(header)
+	if trimmed == "" {
+		return false
+	}
+	if trimmed == "*" {
+		return true
+	}
+	for _, candidate := range strings.Split(trimmed, ",") {
+		tag := strings.TrimSpace(candidate)
+		tag = strings.TrimPrefix(tag, "W/")
+		if tag == current {
+			return true
+		}
+	}
+	return false
 }
 
 func detectSubscriptionFormat(request *http.Request) subscriptionFormat {
@@ -541,7 +578,28 @@ func (a *App) readAgentPayloadWithLimit(writer http.ResponseWriter, request *htt
 	if maxBytes > 0 && writer != nil {
 		bodyReader = http.MaxBytesReader(writer, request.Body, maxBytes)
 	}
-	rawBody, err := io.ReadAll(bodyReader)
+	var rawBody []byte
+	var err error
+	if strings.EqualFold(strings.TrimSpace(request.Header.Get("Content-Encoding")), "gzip") {
+		gzReader, gzErr := gzip.NewReader(bodyReader)
+		if gzErr != nil {
+			writeError(writer, http.StatusBadRequest, "Agent 请求格式无效")
+			return nil, "", false
+		}
+		defer gzReader.Close()
+		limit := maxBytes
+		if limit > 0 {
+			rawBody, err = io.ReadAll(io.LimitReader(gzReader, limit+1))
+			if err == nil && int64(len(rawBody)) > limit {
+				writeError(writer, http.StatusRequestEntityTooLarge, "Agent 请求体过大")
+				return nil, "", false
+			}
+		} else {
+			rawBody, err = io.ReadAll(gzReader)
+		}
+	} else {
+		rawBody, err = io.ReadAll(bodyReader)
+	}
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
@@ -603,24 +661,35 @@ func (a *App) handleAgentHeartbeat(writer http.ResponseWriter, request *http.Req
 		writeError(writer, http.StatusUnauthorized, "Agent 心跳失败")
 		return
 	}
+	nodeID := int64Value(record["node_id"])
+	if rawBatch, ok := payload["metrics_batch"]; ok && rawBatch != nil {
+		if encoded, encErr := json.Marshal(rawBatch); encErr == nil {
+			var batch []nodemonitor.Metrics
+			if json.Unmarshal(encoded, &batch) == nil && len(batch) > 0 {
+				_ = a.saveAgentMetricsBatch(request.Context(), nodeID, batch)
+			}
+		}
+	}
 	if a.hysteria != nil {
-		if protection, protectionErr := a.agents.cpuProtection(request.Context(), int64Value(record["node_id"])); protectionErr == nil && protection != nil {
-			result["cpu_protection"] = protection
+		syncFields := map[string]any{}
+		if protection, protectionErr := a.agents.cpuProtection(request.Context(), nodeID); protectionErr == nil && protection != nil {
+			syncFields["cpu_protection"] = protection
 		} else if protectionErr != nil && a.logger != nil {
 			a.logger.Errorf("CPU protection settings could not be loaded")
 		}
 		var heartbeatNode *nodeRecord
-		if node, nodeErr := a.hysteria.getStoredNode(request.Context(), int64Value(record["node_id"])); nodeErr == nil && node != nil && !node.DeletedAt.Valid {
+		if node, nodeErr := a.hysteria.getStoredNode(request.Context(), nodeID); nodeErr == nil && node != nil && !node.DeletedAt.Valid {
 			heartbeatNode = node
-			result["watchdog_interval_seconds"] = normalizeWatchdogIntervalSeconds(node.WatchdogIntervalSeconds)
+			syncFields["report_interval_seconds"] = maxInt(node.AgentReportIntervalSeconds, 2)
+			syncFields["watchdog_interval_seconds"] = normalizeWatchdogIntervalSeconds(node.WatchdogIntervalSeconds)
 			if nodeHasHysteria2(*node) {
-				result["udp_buffer_mb"] = normalizeUDPBufferMB(node.UDPBufferMB)
-				result["port_hop"] = buildNodePortHopSyncConfig(*node)
+				syncFields["udp_buffer_mb"] = normalizeUDPBufferMB(node.UDPBufferMB)
+				syncFields["port_hop"] = buildNodePortHopSyncConfig(*node)
 			} else {
-				result["udp_buffer_mb"] = 0
-				result["port_hop"] = portHopSyncConfig{Enabled: false, ListenPort: node.ListenPort}
+				syncFields["udp_buffer_mb"] = 0
+				syncFields["port_hop"] = portHopSyncConfig{Enabled: false, ListenPort: node.ListenPort}
 			}
-			result["runtime"] = map[string]any{
+			syncFields["runtime"] = map[string]any{
 				"protocol_mode":      normalizeProtocolMode(node.ProtocolMode),
 				"vless_listen_port":  maxInt(node.VlessListenPort, defaultVlessListenPort),
 				"vless_service_name": defaultString(node.VlessServiceName, defaultVlessServiceName),
@@ -634,24 +703,34 @@ func (a *App) handleAgentHeartbeat(writer http.ResponseWriter, request *http.Req
 		if heartbeatNode != nil {
 			quotaErr = a.hysteria.enforceRealtimeTrafficQuotaForNode(request.Context(), *heartbeatNode, mapValue(payload["user_traffic"]))
 		} else {
-			quotaErr = a.hysteria.enforceRealtimeTrafficQuota(request.Context(), int64Value(record["node_id"]), mapValue(payload["user_traffic"]))
+			quotaErr = a.hysteria.enforceRealtimeTrafficQuota(request.Context(), nodeID, mapValue(payload["user_traffic"]))
 		}
 		if quotaErr != nil && a.logger != nil {
 			a.logger.Errorf("agent heartbeat quota enforcement failed: %v", quotaErr)
 		}
 		agentAPIBaseURL := normalizePublicAPIBaseURL(resolvePublicBaseURL(request))
-		if upgrade := a.hysteria.buildAgentUpgradeInstruction(record, payload, agentAPIBaseURL); upgrade != nil {
+		upgrade := a.hysteria.buildAgentUpgradeInstruction(record, payload, agentAPIBaseURL)
+		if upgrade != nil {
 			result["upgrade"] = upgrade
 		}
 		if configuredAPIBaseURL := normalizePublicAPIBaseURL(a.config.PublicAPIBaseURL); configuredAPIBaseURL != "" {
-			result["panel_api_base_url"] = configuredAPIBaseURL
+			syncFields["panel_api_base_url"] = configuredAPIBaseURL
+		}
+		encodedSync, _ := json.Marshal(syncFields)
+		sum := sha256.Sum256(encodedSync)
+		configVersion := hex.EncodeToString(sum[:8])
+		result["config_version"] = configVersion
+		if upgrade != nil || toTrimmedString(payload["config_version"]) != configVersion {
+			for key, val := range syncFields {
+				result[key] = val
+			}
 		}
 	}
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: result})
 }
 
 func (a *App) handleAgentPullTask(writer http.ResponseWriter, request *http.Request) {
-	_, rawBody, ok := a.readAgentPayload(writer, request)
+	payload, rawBody, ok := a.readAgentPayload(writer, request)
 	if !ok {
 		return
 	}
@@ -664,7 +743,11 @@ func (a *App) handleAgentPullTask(writer http.ResponseWriter, request *http.Requ
 		a.writeAgentNodeDeleted(writer, request, record, "Agent 拉取任务时发现节点已删除")
 		return
 	}
-	task, err := a.agents.pullTask(request.Context(), record)
+	waitSeconds := boundedInt(payload["wait_seconds"], 0, 20, 0)
+	if waitSeconds > 0 {
+		_ = http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(time.Duration(waitSeconds+15) * time.Second))
+	}
+	task, err := a.agents.pullTaskWithWait(request.Context(), record, waitSeconds)
 	if err != nil {
 		writeError(writer, http.StatusUnauthorized, "Agent 拉取任务失败")
 		return
@@ -918,6 +1001,9 @@ func (a *App) handleUpdateSystemSettings(writer http.ResponseWriter, request *ht
 	a.config.BruteforceMaxAttempts = boundedInt(payload["bruteforce_max_attempts"], 1, 30, a.config.BruteforceMaxAttempts)
 	a.config.BruteforceWindowMinutes = boundedInt(payload["bruteforce_window_minutes"], 1, 1440, a.config.BruteforceWindowMinutes)
 	a.config.BruteforceLockMinutes = boundedInt(payload["bruteforce_lock_minutes"], 1, 1440, a.config.BruteforceLockMinutes)
+	a.config.RetentionAgentTasksDays = boundedInt(payload["retention_agent_tasks_days"], 1, 365, a.config.RetentionAgentTasksDays)
+	a.config.RetentionTrafficHistoryDays = boundedInt(payload["retention_traffic_history_days"], 7, 3650, a.config.RetentionTrafficHistoryDays)
+	a.config.RetentionAuditLogsDays = boundedInt(payload["retention_audit_logs_days"], 7, 3650, a.config.RetentionAuditLogsDays)
 
 	if err := a.settings.set(request.Context(), settingSiteTitle, a.config.SiteTitle); err != nil {
 		writeError(writer, http.StatusInternalServerError, "系统配置保存失败")
@@ -976,6 +1062,18 @@ func (a *App) handleUpdateSystemSettings(writer http.ResponseWriter, request *ht
 		return
 	}
 	if err := a.settings.set(request.Context(), settingBruteforceLockMinutes, strconv.Itoa(a.config.BruteforceLockMinutes)); err != nil {
+		writeError(writer, http.StatusInternalServerError, "系统配置保存失败")
+		return
+	}
+	if err := a.settings.set(request.Context(), settingRetentionAgentTasksDays, strconv.Itoa(a.config.RetentionAgentTasksDays)); err != nil {
+		writeError(writer, http.StatusInternalServerError, "系统配置保存失败")
+		return
+	}
+	if err := a.settings.set(request.Context(), settingRetentionTrafficHistoryDays, strconv.Itoa(a.config.RetentionTrafficHistoryDays)); err != nil {
+		writeError(writer, http.StatusInternalServerError, "系统配置保存失败")
+		return
+	}
+	if err := a.settings.set(request.Context(), settingRetentionAuditLogsDays, strconv.Itoa(a.config.RetentionAuditLogsDays)); err != nil {
 		writeError(writer, http.StatusInternalServerError, "系统配置保存失败")
 		return
 	}

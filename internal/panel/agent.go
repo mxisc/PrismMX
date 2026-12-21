@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"mxinhy/internal/cpuprotection"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,7 +22,7 @@ const (
 	agentStatusOnline   = "online"
 	agentStatusOffline  = "offline"
 	agentStatusError    = "error"
-	currentAgentVersion = "0.1.13"
+	currentAgentVersion = "0.1.14"
 
 	taskStatusPending = "pending"
 	taskStatusRunning = "running"
@@ -48,21 +49,126 @@ const (
 	agentRequestToleranceSeconds = 300
 	agentOfflineGraceMultiplier  = 3
 	agentDownloadTokenMaxTTL     = 900
+	agentAuthCacheTTL            = 60 * time.Second
+	agentCPUProtectionCacheTTL   = 60 * time.Second
 )
+
+type cachedAgentAuth struct {
+	id           int64
+	nodeID       int64
+	agentID      string
+	sharedSecret string
+	version      string
+	nodeDeleted  bool
+	expiresAt    time.Time
+}
+
+type cachedCPUProtection struct {
+	cfg       *cpuprotection.Config
+	expiresAt time.Time
+}
 
 type agentService struct {
 	db          *sql.DB
 	cfg         *Config
 	waiterMu    sync.Mutex
 	taskWaiters map[int64][]chan struct{}
+
+	pollMu      sync.Mutex
+	pollWaiters map[string][]chan struct{}
+
+	authCacheMu sync.RWMutex
+	authCache   map[string]cachedAgentAuth
+
+	cpuProtMu    sync.RWMutex
+	cpuProtCache map[int64]cachedCPUProtection
+
+	lastXrayMsgMu sync.RWMutex
+	lastXrayMsg   map[int64]string
 }
 
 func newAgentService(db *sql.DB, cfg *Config) *agentService {
 	return &agentService{
-		db:          db,
-		cfg:         cfg,
-		taskWaiters: make(map[int64][]chan struct{}),
+		db:           db,
+		cfg:          cfg,
+		taskWaiters:  make(map[int64][]chan struct{}),
+		pollWaiters:  make(map[string][]chan struct{}),
+		authCache:    make(map[string]cachedAgentAuth),
+		cpuProtCache: make(map[int64]cachedCPUProtection),
+		lastXrayMsg:  make(map[int64]string),
 	}
+}
+
+func (s *agentService) registerPollWaiter(agentID string) (chan struct{}, func()) {
+	ch := make(chan struct{})
+	s.pollMu.Lock()
+	if s.pollWaiters == nil {
+		s.pollWaiters = make(map[string][]chan struct{})
+	}
+	s.pollWaiters[agentID] = append(s.pollWaiters[agentID], ch)
+	s.pollMu.Unlock()
+
+	cleanup := func() {
+		s.pollMu.Lock()
+		waiters := s.pollWaiters[agentID]
+		for i, w := range waiters {
+			if w == ch {
+				waiters = append(waiters[:i], waiters[i+1:]...)
+				break
+			}
+		}
+		if len(waiters) == 0 {
+			delete(s.pollWaiters, agentID)
+		} else {
+			s.pollWaiters[agentID] = waiters
+		}
+		s.pollMu.Unlock()
+	}
+	return ch, cleanup
+}
+
+func (s *agentService) notifyPollWaiters(agentID string) {
+	if s == nil || agentID == "" {
+		return
+	}
+	s.pollMu.Lock()
+	waiters := s.pollWaiters[agentID]
+	delete(s.pollWaiters, agentID)
+	s.pollMu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
+	}
+}
+
+func (s *agentService) invalidateAuthCacheByAgentID(agentID string) {
+	if s == nil || agentID == "" {
+		return
+	}
+	s.authCacheMu.Lock()
+	delete(s.authCache, agentID)
+	s.authCacheMu.Unlock()
+}
+
+func (s *agentService) invalidateAuthCacheByNodeID(nodeID int64) {
+	if s == nil || nodeID < 1 {
+		return
+	}
+	s.authCacheMu.Lock()
+	for key, entry := range s.authCache {
+		if entry.nodeID == nodeID {
+			delete(s.authCache, key)
+		}
+	}
+	s.authCacheMu.Unlock()
+}
+
+func (s *agentService) invalidateCPUProtectionCache(nodeID int64) {
+	if s == nil || nodeID < 1 {
+		return
+	}
+	s.cpuProtMu.Lock()
+	delete(s.cpuProtCache, nodeID)
+	s.cpuProtMu.Unlock()
 }
 
 func (s *agentService) registerTaskWaiter(taskID int64) (chan struct{}, func()) {
@@ -272,20 +378,70 @@ func (s *agentService) authenticateRequest(ctx context.Context, request *http.Re
 	if err != nil || ts < 1 || absInt64(time.Now().Unix()-ts) > agentRequestToleranceSeconds {
 		return nil, errors.New("Agent 请求已过期")
 	}
-	record, err := s.getAgentRecordByAgentID(ctx, agentID)
-	if err != nil || record == nil {
+
+	now := time.Now()
+	s.authCacheMu.RLock()
+	cached, cacheHit := s.authCache[agentID]
+	s.authCacheMu.RUnlock()
+	if cacheHit && now.Before(cached.expiresAt) {
+		expected := s.signAgentRequest(cached.sharedSecret, timestamp, nonce, rawBody)
+		if !hmac.Equal([]byte(expected), []byte(signature)) {
+			return nil, errors.New("Agent 鉴权失败")
+		}
+		return map[string]any{
+			"id":            cached.id,
+			"node_id":       cached.nodeID,
+			"agent_id":      cached.agentID,
+			"shared_secret": cached.sharedSecret,
+			"version":       cached.version,
+			"node_deleted":  cached.nodeDeleted,
+		}, nil
+	}
+
+	var (
+		id           int64
+		nodeID       int64
+		sharedSecret string
+		version      string
+	)
+	err = s.db.QueryRowContext(ctx, `SELECT id, node_id, shared_secret, version FROM node_agents WHERE agent_id = ? LIMIT 1`, agentID).Scan(&id, &nodeID, &sharedSecret, &version)
+	if err != nil {
 		return nil, errors.New("Agent 不存在")
 	}
-	expected := s.signAgentRequest(toString(record["shared_secret"]), timestamp, nonce, rawBody)
+	decryptedSecret, err := DecryptValue(sharedSecret, *s.cfg)
+	if err != nil {
+		return nil, errors.New("Agent 鉴权失败")
+	}
+	expected := s.signAgentRequest(decryptedSecret, timestamp, nonce, rawBody)
 	if !hmac.Equal([]byte(expected), []byte(signature)) {
 		return nil, errors.New("Agent 鉴权失败")
 	}
-	deleted, err := s.isNodeDeleted(ctx, int64Value(record["node_id"]))
+	deleted, err := s.isNodeDeleted(ctx, nodeID)
 	if err != nil {
 		return nil, err
 	}
-	record["node_deleted"] = deleted
-	return record, nil
+	s.authCacheMu.Lock()
+	if s.authCache == nil {
+		s.authCache = make(map[string]cachedAgentAuth)
+	}
+	s.authCache[agentID] = cachedAgentAuth{
+		id:           id,
+		nodeID:       nodeID,
+		agentID:      agentID,
+		sharedSecret: decryptedSecret,
+		version:      version,
+		nodeDeleted:  deleted,
+		expiresAt:    now.Add(agentAuthCacheTTL),
+	}
+	s.authCacheMu.Unlock()
+	return map[string]any{
+		"id":            id,
+		"node_id":       nodeID,
+		"agent_id":      agentID,
+		"shared_secret": decryptedSecret,
+		"version":       version,
+		"node_deleted":  deleted,
+	}, nil
 }
 
 func (s *agentService) isNodeDeleted(ctx context.Context, nodeID int64) (bool, error) {
@@ -324,6 +480,7 @@ func (s *agentService) revokeAgentSecret(ctx context.Context, record map[string]
 		SET shared_secret = ?, status = ?, last_error = ?, updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?`,
 		encryptedSecret, agentStatusOffline, strings.TrimSpace(reason), id)
+	s.invalidateAuthCacheByAgentID(toString(record["agent_id"]))
 	return err
 }
 
@@ -380,17 +537,56 @@ func (s *agentService) register(ctx context.Context, record map[string]any, payl
 }
 
 func (s *agentService) heartbeat(ctx context.Context, record map[string]any, payload map[string]any, ip string) (map[string]any, error) {
-	serviceMessage := decodeBase64Field(toString(payload["service_message_base64"]))
-	lastPayload, _ := json.Marshal(payload)
-	_, err := s.db.ExecContext(ctx, `
-		UPDATE node_agents
-		SET status=?, version=?, last_seen_at=NOW(), last_ip=?, last_error=NULL, last_service_status=?, last_service_message=?,
-		    last_total_rx=?, last_total_tx=?, last_user_count=?, last_online_count=?, last_payload_json=?, updated_at=CURRENT_TIMESTAMP
-		WHERE id=?`,
-		agentStatusOnline, defaultString(toTrimmedString(payload["version"]), defaultString(toString(record["version"]), "0.1.0")),
-		ip, defaultString(toTrimmedString(payload["service_status"]), "unknown"), serviceMessage,
-		maxInt64(int64Value(payload["total_rx"]), 0), maxInt64(int64Value(payload["total_tx"]), 0),
-		maxInt(intValue(payload["user_count"]), 0), maxInt(intValue(payload["online_count"]), 0), string(lastPayload), record["id"])
+	nodeID := int64Value(record["node_id"])
+	storedPayload := cloneMap(payload)
+	if _, hasSingle := storedPayload["system_metrics"]; !hasSingle {
+		if rawBatch, ok := storedPayload["metrics_batch"].([]any); ok && len(rawBatch) > 0 {
+			storedPayload["system_metrics"] = rawBatch[len(rawBatch)-1]
+		}
+	}
+	delete(storedPayload, "metrics_batch")
+
+	if boolValue(payload["xray_service_message_unchanged"], false) {
+		s.lastXrayMsgMu.RLock()
+		prev := s.lastXrayMsg[nodeID]
+		s.lastXrayMsgMu.RUnlock()
+		if prev != "" {
+			storedPayload["xray_service_message_base64"] = prev
+		}
+	} else if rawXrayMsg := toString(payload["xray_service_message_base64"]); rawXrayMsg != "" {
+		s.lastXrayMsgMu.Lock()
+		if s.lastXrayMsg == nil {
+			s.lastXrayMsg = make(map[int64]string)
+		}
+		s.lastXrayMsg[nodeID] = rawXrayMsg
+		s.lastXrayMsgMu.Unlock()
+	}
+
+	lastPayload, _ := json.Marshal(storedPayload)
+	version := defaultString(toTrimmedString(payload["version"]), defaultString(toString(record["version"]), "0.1.0"))
+	serviceStatus := defaultString(toTrimmedString(payload["service_status"]), "unknown")
+	totalRX := maxInt64(int64Value(payload["total_rx"]), 0)
+	totalTX := maxInt64(int64Value(payload["total_tx"]), 0)
+	userCount := maxInt(intValue(payload["user_count"]), 0)
+	onlineCount := maxInt(intValue(payload["online_count"]), 0)
+
+	var err error
+	if boolValue(payload["service_message_unchanged"], false) {
+		_, err = s.db.ExecContext(ctx, `
+			UPDATE node_agents
+			SET status=?, version=?, last_seen_at=NOW(), last_ip=?, last_error=NULL, last_service_status=?,
+			    last_total_rx=?, last_total_tx=?, last_user_count=?, last_online_count=?, last_payload_json=?, updated_at=CURRENT_TIMESTAMP
+			WHERE id=?`,
+			agentStatusOnline, version, ip, serviceStatus, totalRX, totalTX, userCount, onlineCount, string(lastPayload), record["id"])
+	} else {
+		serviceMessage := decodeBase64Field(toString(payload["service_message_base64"]))
+		_, err = s.db.ExecContext(ctx, `
+			UPDATE node_agents
+			SET status=?, version=?, last_seen_at=NOW(), last_ip=?, last_error=NULL, last_service_status=?, last_service_message=?,
+			    last_total_rx=?, last_total_tx=?, last_user_count=?, last_online_count=?, last_payload_json=?, updated_at=CURRENT_TIMESTAMP
+			WHERE id=?`,
+			agentStatusOnline, version, ip, serviceStatus, serviceMessage, totalRX, totalTX, userCount, onlineCount, string(lastPayload), record["id"])
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +619,40 @@ func (s *agentService) enqueueTask(ctx context.Context, nodeID int64, opcode int
 	if err != nil {
 		return nil, err
 	}
+	s.notifyPollWaiters(toString(agent["agent_id"]))
 	return s.getTask(ctx, taskID)
+}
+
+func (s *agentService) pullTaskWithWait(ctx context.Context, record map[string]any, waitSeconds int) (map[string]any, error) {
+	task, err := s.pullTask(ctx, record)
+	if err != nil || task != nil || waitSeconds <= 0 {
+		return task, err
+	}
+	if waitSeconds > 20 {
+		waitSeconds = 20
+	}
+	deadline := time.NewTimer(time.Duration(waitSeconds) * time.Second)
+	defer deadline.Stop()
+	agentID := toString(record["agent_id"])
+
+	for {
+		waitCh, cleanup := s.registerPollWaiter(agentID)
+		task, err = s.pullTask(ctx, record)
+		if err != nil || task != nil {
+			cleanup()
+			return task, err
+		}
+		select {
+		case <-ctx.Done():
+			cleanup()
+			return nil, nil
+		case <-deadline.C:
+			cleanup()
+			return nil, nil
+		case <-waitCh:
+			cleanup()
+		}
+	}
 }
 
 func (s *agentService) pullTask(ctx context.Context, record map[string]any) (map[string]any, error) {

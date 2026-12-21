@@ -15,8 +15,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+const nodeCacheTTL = 30 * time.Second
+
+type cachedNode struct {
+	record    *nodeRecord
+	expiresAt time.Time
+}
 
 type hysteriaService struct {
 	db           *sql.DB
@@ -25,6 +33,22 @@ type hysteriaService struct {
 	remote       *remoteExecutor
 	agents       *agentService
 	routingRules *routingRulesService
+
+	nodeCacheMu sync.RWMutex
+	nodeCache   map[int64]cachedNode
+}
+
+func (s *hysteriaService) invalidateNodeCache(id int64) {
+	if s == nil {
+		return
+	}
+	s.nodeCacheMu.Lock()
+	if id > 0 {
+		delete(s.nodeCache, id)
+	} else {
+		clear(s.nodeCache)
+	}
+	s.nodeCacheMu.Unlock()
 }
 
 type nodeRecord struct {
@@ -68,6 +92,7 @@ type nodeRecord struct {
 	ACMEEmail                    string
 	ObfsPassword                 string
 	ObfsDisabled                 bool
+	MasqueradeType               string
 	MasqueradeURL                string
 	DisableLossCompensation      bool
 	BandwidthUpMbps              int
@@ -189,7 +214,7 @@ func (s *hysteriaService) listNodesPageForUser(ctx context.Context, user *authUs
 		       sudo_password, install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
 		       vless_listen_port, vless_service_name, vless_config_path, vless_api_listen, reality_dest, reality_server_names, reality_private_key, reality_public_key, reality_short_ids, reality_fingerprint, reality_flow, reality_xver,
 		       traffic_stats_listen, traffic_stats_secret,
-		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps,
+		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_type, masquerade_url, bandwidth_up_mbps,
 		       bandwidth_down_mbps, udp_buffer_mb, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds,
 		       agent_install_path, agent_config_path, agent_service_name, deleted_at, created_at, updated_at
 		FROM server_nodes
@@ -270,7 +295,7 @@ func (s *hysteriaService) saveNode(ctx context.Context, payload map[string]any, 
 				install_script=?, service_name=?, config_path=?, listen_port=?, port_hop_enabled=?, port_hop_range=?, port_hop_interval_seconds=?,
 				vless_listen_port=?, vless_service_name=?, vless_config_path=?, vless_api_listen=?, reality_dest=?, reality_server_names=?, reality_private_key=?, reality_public_key=?, reality_short_ids=?, reality_fingerprint=?, reality_flow=?, reality_xver=?,
 				traffic_stats_listen=?, traffic_stats_secret=?, tls_mode=?,
-				tls_cert_path=?, tls_key_path=?, domain=?, acme_email=?, obfs_password=?, obfs_enabled=?, disable_loss_compensation=?, masquerade_url=?, bandwidth_up_mbps=?,
+				tls_cert_path=?, tls_key_path=?, domain=?, acme_email=?, obfs_password=?, obfs_enabled=?, disable_loss_compensation=?, masquerade_type=?, masquerade_url=?, bandwidth_up_mbps=?,
 				bandwidth_down_mbps=?, udp_buffer_mb=?, manage_mode=?, agent_enabled=?, agent_report_interval_seconds=?, agent_task_poll_interval_seconds=?, watchdog_interval_seconds=?,
 				agent_install_path=?, agent_config_path=?, agent_service_name=?
 			WHERE id=?`,
@@ -279,13 +304,15 @@ func (s *hysteriaService) saveNode(ctx context.Context, payload map[string]any, 
 			encrypted["service_name"], encrypted["config_path"], encrypted["listen_port"], encrypted["port_hop_enabled"], encrypted["port_hop_range"], encrypted["port_hop_interval_seconds"],
 			encrypted["vless_listen_port"], encrypted["vless_service_name"], encrypted["vless_config_path"], encrypted["vless_api_listen"], encrypted["reality_dest"], encrypted["reality_server_names"], encrypted["reality_private_key"], encrypted["reality_public_key"], encrypted["reality_short_ids"], encrypted["reality_fingerprint"], encrypted["reality_flow"], encrypted["reality_xver"],
 			encrypted["traffic_stats_listen"], encrypted["traffic_stats_secret"], encrypted["tls_mode"], encrypted["tls_cert_path"], encrypted["tls_key_path"],
-			encrypted["domain"], encrypted["acme_email"], encrypted["obfs_password"], encrypted["obfs_enabled"], encrypted["disable_loss_compensation"], encrypted["masquerade_url"],
+			encrypted["domain"], encrypted["acme_email"], encrypted["obfs_password"], encrypted["obfs_enabled"], encrypted["disable_loss_compensation"], encrypted["masquerade_type"], encrypted["masquerade_url"],
 			encrypted["bandwidth_up_mbps"], encrypted["bandwidth_down_mbps"], encrypted["udp_buffer_mb"], encrypted["manage_mode"], encrypted["agent_enabled"],
 			encrypted["agent_report_interval_seconds"], encrypted["agent_task_poll_interval_seconds"], encrypted["watchdog_interval_seconds"], encrypted["agent_install_path"],
 			encrypted["agent_config_path"], encrypted["agent_service_name"], current.ID)
 		if err != nil {
 			return nil, normalizeDBError(err, "节点保存失败")
 		}
+		s.invalidateNodeCache(current.ID)
+		s.agents.invalidateAuthCacheByNodeID(current.ID)
 		return s.getNodeForUser(ctx, nil, current.ID)
 	}
 
@@ -295,17 +322,17 @@ func (s *hysteriaService) saveNode(ctx context.Context, payload map[string]any, 
 			install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
 			vless_listen_port, vless_service_name, vless_config_path, vless_api_listen, reality_dest, reality_server_names, reality_private_key, reality_public_key, reality_short_ids, reality_fingerprint, reality_flow, reality_xver,
 			traffic_stats_listen, traffic_stats_secret, tls_mode,
-			tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps, bandwidth_down_mbps, udp_buffer_mb,
+			tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_type, masquerade_url, bandwidth_up_mbps, bandwidth_down_mbps, udp_buffer_mb,
 			manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds, agent_install_path,
 			agent_config_path, agent_service_name
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		encrypted["deploy_mode"], encrypted["protocol_mode"], encrypted["name"], encrypted["host"], encrypted["ssh_port"], encrypted["ssh_username"], encrypted["ssh_auth_type"],
 		encrypted["ssh_password"], encrypted["ssh_private_key_path"], encrypted["sudo_password"], encrypted["install_script"], encrypted["service_name"],
 		encrypted["config_path"], encrypted["listen_port"], encrypted["port_hop_enabled"], encrypted["port_hop_range"], encrypted["port_hop_interval_seconds"],
 		encrypted["vless_listen_port"], encrypted["vless_service_name"], encrypted["vless_config_path"], encrypted["vless_api_listen"], encrypted["reality_dest"], encrypted["reality_server_names"], encrypted["reality_private_key"], encrypted["reality_public_key"], encrypted["reality_short_ids"], encrypted["reality_fingerprint"], encrypted["reality_flow"], encrypted["reality_xver"],
 		encrypted["traffic_stats_listen"], encrypted["traffic_stats_secret"], encrypted["tls_mode"],
 		encrypted["tls_cert_path"], encrypted["tls_key_path"], encrypted["domain"], encrypted["acme_email"], encrypted["obfs_password"], encrypted["obfs_enabled"], encrypted["disable_loss_compensation"],
-		encrypted["masquerade_url"], encrypted["bandwidth_up_mbps"], encrypted["bandwidth_down_mbps"], encrypted["udp_buffer_mb"], encrypted["manage_mode"],
+		encrypted["masquerade_type"], encrypted["masquerade_url"], encrypted["bandwidth_up_mbps"], encrypted["bandwidth_down_mbps"], encrypted["udp_buffer_mb"], encrypted["manage_mode"],
 		encrypted["agent_enabled"], encrypted["agent_report_interval_seconds"], encrypted["agent_task_poll_interval_seconds"], encrypted["watchdog_interval_seconds"],
 		encrypted["agent_install_path"], encrypted["agent_config_path"], encrypted["agent_service_name"])
 	if err != nil {
@@ -344,6 +371,8 @@ func (s *hysteriaService) deleteNode(ctx context.Context, id int64) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.invalidateNodeCache(id)
+	s.agents.invalidateAuthCacheByNodeID(id)
 	if s.sshKeys != nil {
 		s.sshKeys.deleteManagedKey(node.SSHPrivateKeyPath, "")
 	}
@@ -1433,12 +1462,25 @@ func (s *hysteriaService) getUserMetricsForNode(ctx context.Context, nodeID int6
 }
 
 func (s *hysteriaService) getStoredNode(ctx context.Context, id int64) (*nodeRecord, error) {
+	if id > 0 {
+		now := time.Now()
+		s.nodeCacheMu.RLock()
+		cached, ok := s.nodeCache[id]
+		s.nodeCacheMu.RUnlock()
+		if ok && now.Before(cached.expiresAt) {
+			if cached.record == nil {
+				return nil, nil
+			}
+			copyRec := *cached.record
+			return &copyRec, nil
+		}
+	}
 	query := `
 		SELECT id, current_node, deploy_mode, protocol_mode, name, host, ssh_port, ssh_username, ssh_auth_type, ssh_password, ssh_private_key_path,
 		       sudo_password, install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
 		       vless_listen_port, vless_service_name, vless_config_path, vless_api_listen, reality_dest, reality_server_names, reality_private_key, reality_public_key, reality_short_ids, reality_fingerprint, reality_flow, reality_xver,
 		       traffic_stats_listen, traffic_stats_secret,
-		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps,
+		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_type, masquerade_url, bandwidth_up_mbps,
 		       bandwidth_down_mbps, udp_buffer_mb, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds,
 		       agent_install_path, agent_config_path, agent_service_name, deleted_at, created_at, updated_at
 		FROM server_nodes`
@@ -1454,12 +1496,29 @@ func (s *hysteriaService) getStoredNode(ctx context.Context, id int64) (*nodeRec
 	record, err := scanNodeRecord(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			if id > 0 {
+				s.nodeCacheMu.Lock()
+				if s.nodeCache == nil {
+					s.nodeCache = make(map[int64]cachedNode)
+				}
+				s.nodeCache[id] = cachedNode{record: nil, expiresAt: time.Now().Add(nodeCacheTTL)}
+				s.nodeCacheMu.Unlock()
+			}
 			return nil, nil
 		}
 		return nil, err
 	}
 	if err := s.decryptStoredNodeSecrets(&record); err != nil {
 		return nil, err
+	}
+	if id > 0 {
+		copyRec := record
+		s.nodeCacheMu.Lock()
+		if s.nodeCache == nil {
+			s.nodeCache = make(map[int64]cachedNode)
+		}
+		s.nodeCache[id] = cachedNode{record: &copyRec, expiresAt: time.Now().Add(nodeCacheTTL)}
+		s.nodeCacheMu.Unlock()
 	}
 	return &record, nil
 }
@@ -1470,7 +1529,7 @@ func (s *hysteriaService) listStoredNodes(ctx context.Context) ([]nodeRecord, er
 		       sudo_password, install_script, service_name, config_path, listen_port, port_hop_enabled, port_hop_range, port_hop_interval_seconds,
 		       vless_listen_port, vless_service_name, vless_config_path, vless_api_listen, reality_dest, reality_server_names, reality_private_key, reality_public_key, reality_short_ids, reality_fingerprint, reality_flow, reality_xver,
 		       traffic_stats_listen, traffic_stats_secret,
-		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_url, bandwidth_up_mbps,
+		       tls_mode, tls_cert_path, tls_key_path, domain, acme_email, obfs_password, obfs_enabled, disable_loss_compensation, masquerade_type, masquerade_url, bandwidth_up_mbps,
 		       bandwidth_down_mbps, udp_buffer_mb, manage_mode, agent_enabled, agent_report_interval_seconds, agent_task_poll_interval_seconds, watchdog_interval_seconds,
 	       agent_install_path, agent_config_path, agent_service_name, deleted_at, created_at, updated_at
 		FROM server_nodes
@@ -1781,6 +1840,7 @@ func (s *hysteriaService) decryptNode(record nodeRecord) (map[string]any, error)
 		"obfs_password":                    obfsPassword,
 		"obfs_enabled":                     !record.ObfsDisabled,
 		"disable_loss_compensation":        record.DisableLossCompensation,
+		"masquerade_type":                  normalizeMasqueradeType(record.MasqueradeType),
 		"masquerade_url":                   defaultString(record.MasqueradeURL, "https://www.cloudflare.com"),
 		"bandwidth_up_mbps":                record.BandwidthUpMbps,
 		"bandwidth_down_mbps":              record.BandwidthDownMbps,
@@ -1870,6 +1930,7 @@ func (s *hysteriaService) normalizeNodePayload(payload map[string]any, current *
 		"acme_email":                       toTrimmedString(payload["acme_email"]),
 		"obfs_password":                    toTrimmedString(payload["obfs_password"]),
 		"obfs_enabled":                     toBool(payload["obfs_enabled"], boolValue(currentMap["obfs_enabled"], true)),
+		"masquerade_type":                  normalizeMasqueradeType(defaultString(toTrimmedString(payload["masquerade_type"]), defaultString(toString(currentMap["masquerade_type"]), "proxy"))),
 		"masquerade_url":                   defaultString(toTrimmedString(payload["masquerade_url"]), "https://www.bing.com"),
 		"disable_loss_compensation":        toBool(payload["disable_loss_compensation"], boolValue(currentMap["disable_loss_compensation"], false)),
 		"bandwidth_up_mbps":                boundedInt(payload["bandwidth_up_mbps"], 0, 100000, maxInt(intValue(currentMap["bandwidth_up_mbps"]), 200)),
@@ -1877,7 +1938,7 @@ func (s *hysteriaService) normalizeNodePayload(payload map[string]any, current *
 		"udp_buffer_mb":                    normalizeUDPBufferMB(intValue(payload["udp_buffer_mb"])),
 		"manage_mode":                      normalizeManageMode(defaultString(toTrimmedString(payload["manage_mode"]), defaultString(toString(currentMap["manage_mode"]), "agent"))),
 		"agent_enabled":                    toBool(payload["agent_enabled"], boolValue(currentMap["agent_enabled"], true)),
-		"agent_report_interval_seconds":    boundedInt(payload["agent_report_interval_seconds"], 1, 86400, maxInt(intValue(currentMap["agent_report_interval_seconds"]), 2)),
+		"agent_report_interval_seconds":    boundedInt(payload["agent_report_interval_seconds"], 1, 86400, maxInt(intValue(currentMap["agent_report_interval_seconds"]), 10)),
 		"agent_task_poll_interval_seconds": boundedInt(payload["agent_task_poll_interval_seconds"], 1, 86400, maxInt(intValue(currentMap["agent_task_poll_interval_seconds"]), 1)),
 		"watchdog_interval_seconds":        boundedInt(payload["watchdog_interval_seconds"], minWatchdogIntervalSeconds, maxWatchdogIntervalSeconds, normalizeWatchdogIntervalSeconds(intValue(currentMap["watchdog_interval_seconds"]))),
 		"agent_install_path":               defaultString(toTrimmedString(payload["agent_install_path"]), defaultString(toString(currentMap["agent_install_path"]), "/usr/local/bin/mxinhy-agent")),
@@ -3539,6 +3600,7 @@ func (s *hysteriaService) buildHysteriaCleanupCommand(node nodeRecord) string {
 		"bash <(curl -fsSL https://get.hy2.sh/) --remove >/dev/null 2>&1 || true",
 		"rm -f " + shellQuote(defaultString(node.ConfigPath, "/etc/hysteria/config.yaml")),
 		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service.d/mxinhy-logging.conf"),
+		"rm -f /etc/logrotate.d/mxinhy-agent",
 		"rm -f /var/log/mxinhy-agent/hysteria.log",
 		"if command -v nft >/dev/null 2>&1; then nft delete table inet mxinhy_hop 2>/dev/null || true; fi",
 		"for tool in iptables ip6tables; do if command -v $tool >/dev/null 2>&1; then while $tool -t nat -D PREROUTING -j MXINHY_HOP 2>/dev/null; do :; done; $tool -t nat -F MXINHY_HOP 2>/dev/null || true; $tool -t nat -X MXINHY_HOP 2>/dev/null || true; fi; done",
@@ -3863,7 +3925,7 @@ func scanNodeRecord(scanner interface{ Scan(...any) error }) (nodeRecord, error)
 		&record.RealityDest, &record.RealityServerNames, &realityPrivateKey, &record.RealityPublicKey, &record.RealityShortIDs,
 		&record.RealityFingerprint, &record.RealityFlow, &record.RealityXver,
 		&record.TrafficStatsListen, &record.TrafficStatsSecret, &record.TLSMode,
-		&record.TLSCertPath, &record.TLSKeyPath, &record.Domain, &record.ACMEEmail, &record.ObfsPassword, &obfsEnabled, &record.DisableLossCompensation, &record.MasqueradeURL,
+		&record.TLSCertPath, &record.TLSKeyPath, &record.Domain, &record.ACMEEmail, &record.ObfsPassword, &obfsEnabled, &record.DisableLossCompensation, &record.MasqueradeType, &record.MasqueradeURL,
 		&record.BandwidthUpMbps, &record.BandwidthDownMbps, &record.UDPBufferMB, &record.ManageMode, &agentEnabled, &record.AgentReportIntervalSeconds,
 		&record.AgentTaskPollIntervalSeconds, &record.WatchdogIntervalSeconds, &record.AgentInstallPath, &record.AgentConfigPath, &record.AgentServiceName,
 		&record.DeletedAt, &record.CreatedAt, &record.UpdatedAt,

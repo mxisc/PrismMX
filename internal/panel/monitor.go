@@ -7,6 +7,7 @@ import (
 	"mxinhy/internal/nodemonitor"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -173,18 +174,83 @@ func (a *App) handleNodeMonitor(w http.ResponseWriter, r *http.Request) {
 	a.writeJSON(w, http.StatusOK, apiEnvelope{Success: true, Data: map[string]any{"latest_agent_version": currentAgentVersion, "abnormal": abnormal, "node_id": id, "latest": latest, "points": points, "fresh": fresh, "agent": a.agents.presentAgent(agent), "from_ms": from, "to_ms": now.UnixMilli(), "bucket_ms": bucket, "retention_days": 7}})
 }
 
+func (a *App) saveAgentMetricsBatch(ctx context.Context, nodeID int64, items []nodemonitor.Metrics) error {
+	if a == nil || a.db == nil || nodeID < 1 || len(items) == 0 {
+		return nil
+	}
+	now := time.Now()
+	valid := make([]nodemonitor.Metrics, 0, len(items))
+	for _, m := range items {
+		if m.Validate(now) == nil {
+			valid = append(valid, m)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	const cols = "(?,?,?,?,?,?,?,?,?,?)"
+	placeholders := make([]string, 0, len(valid))
+	args := make([]any, 0, len(valid)*10)
+	for _, m := range valid {
+		cleanPayload, _ := json.Marshal(m)
+		placeholders = append(placeholders, cols)
+		args = append(args, nodeID, m.SampledAtMS, m.CPUPercent, m.MemoryPercent, m.SwapPercent, m.DiskPercent, m.Load1, m.RXBytesPerSecond, m.TXBytesPerSecond, string(cleanPayload))
+	}
+	query := `INSERT INTO node_system_metrics
+	(node_id,sampled_at_ms,cpu_percent,memory_percent,swap_percent,disk_percent,load1,rx_rate,tx_rate,payload_json)
+	VALUES ` + strings.Join(placeholders, ",") + ` ON DUPLICATE KEY UPDATE sampled_at_ms=VALUES(sampled_at_ms)`
+	_, err := a.db.ExecContext(ctx, query, args...)
+	return err
+}
+
 func (a *App) startMonitorCleanup(ctx context.Context) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
-		cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		// Bound each batch so maintenance cannot hold the history table for long.
-		_, _ = a.db.ExecContext(cleanupCtx, `DELETE FROM node_system_metrics WHERE sampled_at_ms<? LIMIT 50000`, time.Now().Add(-7*24*time.Hour).UnixMilli())
-		cancel()
+		a.runRetentionCleanup(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
 	}
+}
+
+func (a *App) runRetentionCleanup(ctx context.Context) {
+	if a == nil || a.db == nil {
+		return
+	}
+	now := time.Now()
+
+	cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// Bound each batch so maintenance cannot hold the history table for long.
+	_, _ = a.db.ExecContext(cleanupCtx, `DELETE FROM node_system_metrics WHERE sampled_at_ms<? LIMIT 50000`, now.Add(-7*24*time.Hour).UnixMilli())
+	cancel()
+
+	agentTaskDays := 7
+	trafficHistoryDays := 90
+	auditLogDays := 180
+	if a.config != nil {
+		if a.config.RetentionAgentTasksDays > 0 {
+			agentTaskDays = a.config.RetentionAgentTasksDays
+		}
+		if a.config.RetentionTrafficHistoryDays > 0 {
+			trafficHistoryDays = a.config.RetentionTrafficHistoryDays
+		}
+		if a.config.RetentionAuditLogsDays > 0 {
+			auditLogDays = a.config.RetentionAuditLogsDays
+		}
+	}
+
+	taskCtx, taskCancel := context.WithTimeout(ctx, 5*time.Second)
+	_, _ = a.db.ExecContext(taskCtx, `DELETE FROM agent_tasks WHERE (status IN ('done','error') OR (expires_at IS NOT NULL AND expires_at < NOW())) AND created_at < ? LIMIT 5000`, now.Add(-time.Duration(agentTaskDays)*24*time.Hour))
+	taskCancel()
+
+	trafficCtx, trafficCancel := context.WithTimeout(ctx, 5*time.Second)
+	_, _ = a.db.ExecContext(trafficCtx, `DELETE FROM node_traffic_history WHERE recorded_at < ? LIMIT 5000`, now.Add(-time.Duration(trafficHistoryDays)*24*time.Hour))
+	trafficCancel()
+
+	auditCtx, auditCancel := context.WithTimeout(ctx, 5*time.Second)
+	_, _ = a.db.ExecContext(auditCtx, `DELETE FROM audit_logs WHERE created_at < ? LIMIT 5000`, now.Add(-time.Duration(auditLogDays)*24*time.Hour))
+	auditCancel()
 }

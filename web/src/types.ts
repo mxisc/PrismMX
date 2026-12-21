@@ -147,6 +147,7 @@ export interface HysteriaNodeConfig {
   domain: string
   acme_email: string
   obfs_password: string
+  masquerade_type?: 'proxy' | 'string'
   masquerade_url: string
   disable_loss_compensation: boolean
   bandwidth_up_mbps: number
@@ -213,6 +214,7 @@ export interface HysteriaNodePayload {
   domain: string
   acme_email: string
   obfs_password: string
+  masquerade_type: 'proxy' | 'string'
   masquerade_url: string
   disable_loss_compensation: boolean
   bandwidth_up_mbps: number
@@ -419,6 +421,9 @@ export interface SystemSettings {
   bruteforce_max_attempts: number
   bruteforce_window_minutes: number
   bruteforce_lock_minutes: number
+  retention_agent_tasks_days: number
+  retention_traffic_history_days: number
+  retention_audit_logs_days: number
 }
 
 export interface PublicAppSettings {

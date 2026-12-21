@@ -406,7 +406,7 @@ func buildXrayRealityConfig(node nodeRecord, users []userRecord) (string, error)
 
 	config := map[string]any{
 		"log": map[string]any{
-			"loglevel": "info",
+			"loglevel": "warning",
 			"dnsLog":   false,
 		},
 		"api": map[string]any{

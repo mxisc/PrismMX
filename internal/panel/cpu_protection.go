@@ -7,24 +7,52 @@ import (
 	"mxinhy/internal/cpuprotection"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 func cpuProtectionKey(nodeID int64) string { return fmt.Sprintf("node_cpu_protection_%d", nodeID) }
 
 func (s *agentService) cpuProtection(ctx context.Context, nodeID int64) (*cpuprotection.Config, error) {
+	now := time.Now()
+	s.cpuProtMu.RLock()
+	cached, ok := s.cpuProtCache[nodeID]
+	s.cpuProtMu.RUnlock()
+	if ok && now.Before(cached.expiresAt) {
+		if cached.cfg == nil {
+			return nil, nil
+		}
+		copyCfg := *cached.cfg
+		return &copyCfg, nil
+	}
+
 	value, found, e := newSystemSettingsStore(s.db).get(ctx, cpuProtectionKey(nodeID))
-	if e != nil || !found {
-		return nil, e
-	}
-	var cfg cpuprotection.Config
-	if e = json.Unmarshal([]byte(value), &cfg); e != nil {
-		return nil, e
-	}
-	cfg, e = cpuprotection.Normalize(cfg)
 	if e != nil {
 		return nil, e
 	}
-	return &cfg, nil
+	var result *cpuprotection.Config
+	if found {
+		var cfg cpuprotection.Config
+		if e = json.Unmarshal([]byte(value), &cfg); e != nil {
+			return nil, e
+		}
+		cfg, e = cpuprotection.Normalize(cfg)
+		if e != nil {
+			return nil, e
+		}
+		result = &cfg
+	}
+	s.cpuProtMu.Lock()
+	if s.cpuProtCache == nil {
+		s.cpuProtCache = make(map[int64]cachedCPUProtection)
+	}
+	var stored *cpuprotection.Config
+	if result != nil {
+		c := *result
+		stored = &c
+	}
+	s.cpuProtCache[nodeID] = cachedCPUProtection{cfg: stored, expiresAt: now.Add(agentCPUProtectionCacheTTL)}
+	s.cpuProtMu.Unlock()
+	return result, nil
 }
 
 func (a *App) handleCPUProtection(writer http.ResponseWriter, request *http.Request) {
@@ -71,6 +99,7 @@ func (a *App) handleCPUProtection(writer http.ResponseWriter, request *http.Requ
 			writeError(writer, http.StatusInternalServerError, "CPU保护配置保存失败")
 			return
 		}
+		a.agents.invalidateCPUProtectionCache(id)
 		a.logAudit(request.Context(), user, request, "node.cpu_protection.update", "node", strconv.FormatInt(id, 10), map[string]any{"enabled": cfg.Enabled, "high_percent": cfg.HighPercent})
 	}
 	cfg, e := a.agents.cpuProtection(request.Context(), id)

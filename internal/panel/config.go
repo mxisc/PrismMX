@@ -46,8 +46,11 @@ type Config struct {
 	BruteforceEnabled       bool
 	BruteforceMaxAttempts   int
 	BruteforceWindowMinutes int
-	BruteforceLockMinutes   int
-	SMTPEnabled             bool
+	BruteforceLockMinutes       int
+	RetentionAgentTasksDays     int
+	RetentionTrafficHistoryDays int
+	RetentionAuditLogsDays      int
+	SMTPEnabled                 bool
 	SMTPHost                string
 	SMTPPort                int
 	SMTPEncryption          string
@@ -95,9 +98,12 @@ func LoadConfig(configPath string) (Config, error) {
 		LoginAESSeed:            envString(values, "LOGIN_AES_SEED", ""),
 		BruteforceEnabled:       true,
 		BruteforceMaxAttempts:   5,
-		BruteforceWindowMinutes: 15,
-		BruteforceLockMinutes:   15,
-		NodeAlertEnabled:        true,
+		BruteforceWindowMinutes:     15,
+		BruteforceLockMinutes:       15,
+		RetentionAgentTasksDays:     7,
+		RetentionTrafficHistoryDays: 90,
+		RetentionAuditLogsDays:      180,
+		NodeAlertEnabled:            true,
 		NodeAlertTimeoutSeconds: 120,
 		SMTPEnabled:             false,
 		SMTPHost:                "",
@@ -146,8 +152,11 @@ func (c Config) SystemSettings() map[string]any {
 		"mock_suspended_user_count": c.MockSuspendedUserCount,
 		"bruteforce_enabled":        c.BruteforceEnabled,
 		"bruteforce_max_attempts":   c.BruteforceMaxAttempts,
-		"bruteforce_window_minutes": c.BruteforceWindowMinutes,
-		"bruteforce_lock_minutes":   c.BruteforceLockMinutes,
+		"bruteforce_window_minutes":      c.BruteforceWindowMinutes,
+		"bruteforce_lock_minutes":        c.BruteforceLockMinutes,
+		"retention_agent_tasks_days":     c.RetentionAgentTasksDays,
+		"retention_traffic_history_days": c.RetentionTrafficHistoryDays,
+		"retention_audit_logs_days":      c.RetentionAuditLogsDays,
 	}
 }
 

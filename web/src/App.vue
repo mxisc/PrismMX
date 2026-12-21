@@ -240,6 +240,7 @@ function createEmptyNodeForm(): HysteriaNodePayload {
     acme_email: '',
     obfs_password: createDefaultObfsPassword(),
     obfs_enabled: true,
+    masquerade_type: 'proxy',
     masquerade_url: 'https://www.bing.com',
     disable_loss_compensation: false,
     bandwidth_up_mbps: 200,
@@ -247,7 +248,7 @@ function createEmptyNodeForm(): HysteriaNodePayload {
     udp_buffer_mb: 16,
     manage_mode: 'agent',
     agent_enabled: true,
-    agent_report_interval_seconds: 2,
+    agent_report_interval_seconds: 10,
     agent_task_poll_interval_seconds: 1,
     watchdog_interval_seconds: 30,
     agent_install_path: '/usr/local/bin/mxinhy-agent',
@@ -301,6 +302,7 @@ function mapNodeToForm(node: HysteriaNodeConfig): HysteriaNodePayload {
     acme_email: node.acme_email,
     obfs_password: node.obfs_password,
     obfs_enabled: node.obfs_enabled,
+    masquerade_type: node.masquerade_type === 'string' ? 'string' : 'proxy',
     masquerade_url: node.masquerade_url,
     disable_loss_compensation: Boolean(node.disable_loss_compensation),
     bandwidth_up_mbps: Number(node.bandwidth_up_mbps),
@@ -735,6 +737,9 @@ const systemSettingsForm = ref<SystemSettings>({
   bruteforce_max_attempts: 5,
   bruteforce_window_minutes: 15,
   bruteforce_lock_minutes: 15,
+  retention_agent_tasks_days: 7,
+  retention_traffic_history_days: 90,
+  retention_audit_logs_days: 180,
 })
 const notificationSettingsForm = ref<NotificationSettings>({
   smtp_enabled: false,
@@ -2679,6 +2684,9 @@ function buildSystemSettingsPayload(): SystemSettings {
     bruteforce_max_attempts: Number(systemSettingsForm.value.bruteforce_max_attempts) || 5,
     bruteforce_window_minutes: Number(systemSettingsForm.value.bruteforce_window_minutes) || 15,
     bruteforce_lock_minutes: Number(systemSettingsForm.value.bruteforce_lock_minutes) || 15,
+    retention_agent_tasks_days: Number(systemSettingsForm.value.retention_agent_tasks_days) || 7,
+    retention_traffic_history_days: Number(systemSettingsForm.value.retention_traffic_history_days) || 90,
+    retention_audit_logs_days: Number(systemSettingsForm.value.retention_audit_logs_days) || 180,
   }
 }
 
@@ -3802,6 +3810,33 @@ async function handleSendTestNotification() {
                   </label>
                 </div>
               </article>
+
+              <article class="card appearance-config-card">
+                <div class="section-head section-head-wrap">
+                  <div>
+                    <p class="eyebrow">数据清理</p>
+                    <h3>自动保留策略</h3>
+                  </div>
+                  <div class="hero-actions">
+                    <button class="primary" :disabled="busyAction === 'system-settings'" @click="handleSaveSystemSettings">保存清理配置</button>
+                  </div>
+                </div>
+
+                <div class="background-config-grid security-config-grid appearance-form-grid">
+                  <label class="config-field">
+                    <span class="meta-label">任务记录保留（天）</span>
+                    <input v-model.number="systemSettingsForm.retention_agent_tasks_days" class="background-select" type="number" min="1" max="365" />
+                  </label>
+                  <label class="config-field">
+                    <span class="meta-label">流量历史保留（天）</span>
+                    <input v-model.number="systemSettingsForm.retention_traffic_history_days" class="background-select" type="number" min="7" max="3650" />
+                  </label>
+                  <label class="config-field">
+                    <span class="meta-label">审计日志保留（天）</span>
+                    <input v-model.number="systemSettingsForm.retention_audit_logs_days" class="background-select" type="number" min="7" max="3650" />
+                  </label>
+                </div>
+              </article>
             </div>
 
             <aside class="appearance-side">
@@ -4187,7 +4222,14 @@ async function handleSendTestNotification() {
               <span>TLS 私钥路径</span>
               <input v-model="nodeForm.tls_key_path" type="text" placeholder="/etc/hysteria/server.key" />
             </label>
-            <label class="form-field wide-field">
+            <label class="form-field">
+              <span>伪装模式</span>
+              <select v-model="nodeForm.masquerade_type">
+                <option value="proxy">反向代理（proxy）</option>
+                <option value="string">静态响应（string，零回源）</option>
+              </select>
+            </label>
+            <label v-if="nodeForm.masquerade_type !== 'string'" class="form-field">
               <span>Masquerade URL</span>
               <input v-model="nodeForm.masquerade_url" type="text" placeholder="https://www.cloudflare.com" />
             </label>

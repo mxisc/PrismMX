@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -27,10 +28,16 @@ import (
 	"time"
 )
 
-const agentVersion = "0.1.13"
+const agentVersion = "0.1.14"
 const logDir = "/var/log/mxinhy-agent"
 const agentLogPath = logDir + "/agent.log"
 const hysteriaLogPath = logDir + "/hysteria.log"
+const hysteriaLogrotatePath = "/etc/logrotate.d/mxinhy-agent"
+const agentGzipMinBytes = 512
+const defaultReportIntervalSeconds = 10
+const taskLongPollWaitSeconds = 20
+
+var agentLogWriter io.Writer = os.Stderr
 const logSourceAgent = "agent"
 const logSourceService = "service"
 const logSourceXray = "xray"
@@ -94,20 +101,24 @@ type registerPayload struct {
 }
 
 type heartbeatPayload struct {
-	SystemMetrics            *nodemonitor.Metrics      `json:"system_metrics,omitempty"`
-	CPUProtection            cpuProtectionConfig       `json:"cpu_protection"`
-	NodeID                   int                       `json:"node_id"`
-	Version                  string                    `json:"version"`
-	Target                   string                    `json:"target"`
-	ServiceStatus            string                    `json:"service_status"`
-	ServiceMessageBase64     string                    `json:"service_message_base64"`
-	XRayServiceStatus        string                    `json:"xray_service_status,omitempty"`
-	XRayServiceMessageBase64 string                    `json:"xray_service_message_base64,omitempty"`
-	TotalRX                  uint64                    `json:"total_rx"`
-	TotalTX                  uint64                    `json:"total_tx"`
-	UserCount                int                       `json:"user_count"`
-	OnlineCount              int                       `json:"online_count"`
-	UserTraffic              map[string]trafficCounter `json:"user_traffic"`
+	SystemMetrics               *nodemonitor.Metrics      `json:"system_metrics,omitempty"`
+	MetricsBatch                []nodemonitor.Metrics     `json:"metrics_batch,omitempty"`
+	CPUProtection               cpuProtectionConfig       `json:"cpu_protection"`
+	NodeID                      int                       `json:"node_id"`
+	Version                     string                    `json:"version"`
+	Target                      string                    `json:"target"`
+	ServiceStatus               string                    `json:"service_status"`
+	ServiceMessageBase64        string                    `json:"service_message_base64,omitempty"`
+	ServiceMessageUnchanged     bool                      `json:"service_message_unchanged,omitempty"`
+	XRayServiceStatus           string                    `json:"xray_service_status,omitempty"`
+	XRayServiceMessageBase64    string                    `json:"xray_service_message_base64,omitempty"`
+	XRayServiceMessageUnchanged bool                      `json:"xray_service_message_unchanged,omitempty"`
+	TotalRX                     uint64                    `json:"total_rx"`
+	TotalTX                     uint64                    `json:"total_tx"`
+	UserCount                   int                       `json:"user_count"`
+	OnlineCount                 int                       `json:"online_count"`
+	UserTraffic                 map[string]trafficCounter `json:"user_traffic"`
+	ConfigVersion               string                    `json:"config_version,omitempty"`
 }
 
 type runtimeSyncConfig struct {
@@ -120,10 +131,12 @@ type runtimeSyncConfig struct {
 
 type heartbeatResponse struct {
 	CPUProtection           *cpuProtectionConfig `json:"cpu_protection,omitempty"`
+	ReportIntervalSeconds   *int                 `json:"report_interval_seconds,omitempty"`
 	WatchdogIntervalSeconds *int                 `json:"watchdog_interval_seconds,omitempty"`
 	UDPBufferMB             *int                 `json:"udp_buffer_mb,omitempty"`
 	PortHop                 *portHopConfig       `json:"port_hop,omitempty"`
 	Runtime                 *runtimeSyncConfig   `json:"runtime,omitempty"`
+	ConfigVersion           string               `json:"config_version,omitempty"`
 	Ok                      bool                 `json:"ok"`
 	PanelAPIBaseURL         string               `json:"panel_api_base_url,omitempty"`
 	Upgrade                 *agentUpgradeInfo    `json:"upgrade"`
@@ -181,13 +194,15 @@ type agent struct {
 	serviceMu        sync.Mutex
 	watchdogMu       sync.Mutex
 	networkMu        sync.Mutex
-	watchdogNotifyCh chan struct{}
-	monitorMu        sync.RWMutex
-	latestMetrics    *nodemonitor.Metrics
-	cpuGuardCancel   context.CancelFunc
-	cpuGuardDone     chan struct{}
-	cfg              config
-	client           *http.Client
+	watchdogNotifyCh          chan struct{}
+	heartbeatIntervalNotifyCh chan struct{}
+	monitorMu                 sync.RWMutex
+	latestMetrics             *nodemonitor.Metrics
+	pendingMetrics            []nodemonitor.Metrics
+	cpuGuardCancel            context.CancelFunc
+	cpuGuardDone              chan struct{}
+	cfg                       config
+	client                    *http.Client
 
 	mu                   sync.Mutex
 	registered           bool
@@ -195,6 +210,9 @@ type agent struct {
 	heartbeatGuardActive bool
 	selfUninstalling     bool
 	selfUpgrading        bool
+	lastConfigVersion    string
+	lastServiceMsgHash   string
+	lastXrayMsgHash      string
 
 	authMu                 sync.RWMutex
 	localAuthUsers         map[string]localAuthUser
@@ -291,21 +309,16 @@ func fatal(err error) {
 func writeLog(level string, format string, args ...interface{}) {
 	timestamp := time.Now().Format("2006-01-02 15:04:05")
 	message := fmt.Sprintf(format, args...)
-	_, _ = fmt.Fprintf(os.Stderr, "[%s][%s] %s\n", timestamp, strings.ToLower(strings.TrimSpace(level)), message)
+	line := fmt.Sprintf("[%s][%s] %s\n", timestamp, strings.ToLower(strings.TrimSpace(level)), message)
+	_, _ = io.WriteString(agentLogWriter, line)
 }
 
 func setupFileLogging() error {
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		return err
-	}
-
-	file, err := os.OpenFile(agentLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	writer, err := newRotatingLogFile(agentLogPath, agentLogMaxBytes)
 	if err != nil {
 		return err
 	}
-
-	os.Stdout = file
-	os.Stderr = file
+	agentLogWriter = writer
 	return nil
 }
 
@@ -324,7 +337,7 @@ func loadConfig(path string) (config, error) {
 		return config{}, errors.New("agent config is incomplete")
 	}
 	if cfg.ReportIntervalSeconds < 1 {
-		cfg.ReportIntervalSeconds = 2
+		cfg.ReportIntervalSeconds = defaultReportIntervalSeconds
 	}
 	if cfg.TaskPollIntervalSeconds < 1 {
 		cfg.TaskPollIntervalSeconds = 1
@@ -355,6 +368,52 @@ func loadConfig(path string) (config, error) {
 	return cfg, nil
 }
 
+func (a *agent) heartbeatIntervalSignalChan() chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.heartbeatIntervalNotifyCh == nil {
+		a.heartbeatIntervalNotifyCh = make(chan struct{}, 1)
+	}
+	return a.heartbeatIntervalNotifyCh
+}
+
+func (a *agent) getReportInterval() time.Duration {
+	a.mu.Lock()
+	seconds := a.cfg.ReportIntervalSeconds
+	a.mu.Unlock()
+	if seconds < 2 {
+		seconds = defaultReportIntervalSeconds
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (a *agent) updateReportInterval(nextSeconds int) error {
+	if nextSeconds < 2 || nextSeconds > 3600 {
+		return nil
+	}
+	a.mu.Lock()
+	current := a.cfg.ReportIntervalSeconds
+	a.mu.Unlock()
+	if current == nextSeconds {
+		return nil
+	}
+	if err := persistAgentConfigField(a.cfg.AgentConfigPath, "report_interval_seconds", nextSeconds); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.cfg.ReportIntervalSeconds = nextSeconds
+	ch := a.heartbeatIntervalNotifyCh
+	a.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	writeLog("info", "heartbeat report interval synchronized from panel: %ds", nextSeconds)
+	return nil
+}
+
 func (a *agent) run() error {
 	monitorContext, stopMonitoring := context.WithCancel(context.Background())
 	defer stopMonitoring()
@@ -383,13 +442,22 @@ func (a *agent) run() error {
 		writeLog("info", "initial heartbeat sent")
 	}
 
-	heartbeatTicker := time.NewTicker(time.Duration(a.cfg.ReportIntervalSeconds) * time.Second)
+	taskExitCh := make(chan struct{})
+	go func() {
+		defer close(taskExitCh)
+		a.runTaskLoop(monitorContext)
+	}()
+
+	intervalNotifyCh := a.heartbeatIntervalSignalChan()
+	heartbeatTicker := time.NewTicker(a.getReportInterval())
 	defer heartbeatTicker.Stop()
-	taskTicker := time.NewTicker(time.Duration(a.cfg.TaskPollIntervalSeconds) * time.Second)
-	defer taskTicker.Stop()
 
 	for {
 		select {
+		case <-taskExitCh:
+			return nil
+		case <-intervalNotifyCh:
+			heartbeatTicker.Reset(a.getReportInterval())
 		case <-heartbeatTicker.C:
 			if !a.isRegistered() {
 				if err := a.register(); err != nil {
@@ -413,13 +481,46 @@ func (a *agent) run() error {
 			} else {
 				a.noteHeartbeatSuccess()
 			}
-		case <-taskTicker.C:
-			if err := a.processNextTask(); err != nil {
-				if errors.Is(err, errNodeDeleted) {
-					a.scheduleSelfUninstall("panel marked node deleted")
-					return nil
-				}
-				writeLog("error", "task processing failed: %v", err)
+		}
+	}
+}
+
+func (a *agent) runTaskLoop(ctx context.Context) {
+	taskClient := &http.Client{
+		Transport: a.client.Transport,
+		Timeout:   (taskLongPollWaitSeconds + 15) * time.Second,
+	}
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		hadTask, err := a.processNextTaskLongPoll(ctx, taskClient)
+		if err != nil {
+			if errors.Is(err, errNodeDeleted) {
+				a.scheduleSelfUninstall("panel marked node deleted")
+				return
+			}
+			writeLog("error", "task processing failed: %v", err)
+			backoff := a.cfg.TaskPollIntervalSeconds
+			if backoff < 2 {
+				backoff = 2
+			}
+			timer := time.NewTimer(time.Duration(backoff) * time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			continue
+		}
+		if !hadTask {
+			timer := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
 			}
 		}
 	}
@@ -501,9 +602,10 @@ func (a *agent) scheduleSelfUninstall(reason string) {
 	writeLog("warn", "self uninstall scheduled: %s", reason)
 
 	command := fmt.Sprintf(
-		`mkdir -p /var/log/mxinhy-agent; (sleep 1; %s; rm -f %s; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true) >/var/log/mxinhy-agent/self-uninstall.log 2>&1 &`,
+		`mkdir -p /var/log/mxinhy-agent; (sleep 1; %s; rm -f %s; rm -f %s; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true) >/var/log/mxinhy-agent/self-uninstall.log 2>&1 &`,
 		buildPortHopCleanupScript(),
 		shellQuote(udpBufferSysctlPath),
+		shellQuote(hysteriaLogrotatePath),
 		shellQuote(a.cfg.ServiceName),
 		shellQuote(a.cfg.ServiceName),
 		shellQuote(a.cfg.ConfigPath),
@@ -584,44 +686,89 @@ func (a *agent) register() error {
 	return a.postJSON("/agent/register", payload, nil)
 }
 
+func hashShortString(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:8])
+}
+
 func (a *agent) sendHeartbeat() error {
 	summary := a.collectHeartbeatSummary()
+	batch := a.drainPendingMetrics()
+	var singleMetrics *nodemonitor.Metrics
+	if len(batch) == 0 {
+		singleMetrics = a.monitoringSnapshot()
+	}
+
+	serviceMsgHash := hashShortString(summary.ServiceMessage)
+	xrayMsgHash := hashShortString(summary.XRayServiceMessage)
+	a.mu.Lock()
+	serviceUnchanged := a.lastServiceMsgHash != "" && serviceMsgHash == a.lastServiceMsgHash
+	xrayUnchanged := a.protocolHasVless() && a.lastXrayMsgHash != "" && xrayMsgHash == a.lastXrayMsgHash
+	configVersion := a.lastConfigVersion
+	a.mu.Unlock()
+
 	payload := heartbeatPayload{
-		SystemMetrics:            a.monitoringSnapshot(),
-		CPUProtection:            a.cfg.CPUProtection,
-		NodeID:                   a.cfg.NodeID,
-		Version:                  agentVersion,
-		Target:                   agentBinaryTarget(),
-		ServiceStatus:            summary.ServiceStatus,
-		ServiceMessageBase64:     base64.StdEncoding.EncodeToString([]byte(summary.ServiceMessage)),
-		XRayServiceStatus:        summary.XRayServiceStatus,
-		XRayServiceMessageBase64: base64.StdEncoding.EncodeToString([]byte(summary.XRayServiceMessage)),
-		TotalRX:                  summary.TotalRX,
-		TotalTX:                  summary.TotalTX,
-		UserCount:                summary.UserCount,
-		OnlineCount:              summary.OnlineCount,
-		UserTraffic:              summary.UserTraffic,
+		SystemMetrics:               singleMetrics,
+		MetricsBatch:                batch,
+		CPUProtection:               a.cfg.CPUProtection,
+		NodeID:                      a.cfg.NodeID,
+		Version:                     agentVersion,
+		Target:                      agentBinaryTarget(),
+		ServiceStatus:               summary.ServiceStatus,
+		ServiceMessageUnchanged:     serviceUnchanged,
+		XRayServiceStatus:           summary.XRayServiceStatus,
+		XRayServiceMessageUnchanged: xrayUnchanged,
+		TotalRX:                     summary.TotalRX,
+		TotalTX:                     summary.TotalTX,
+		UserCount:                   summary.UserCount,
+		OnlineCount:                 summary.OnlineCount,
+		UserTraffic:                 summary.UserTraffic,
+		ConfigVersion:               configVersion,
+	}
+	if !serviceUnchanged {
+		payload.ServiceMessageBase64 = base64.StdEncoding.EncodeToString([]byte(summary.ServiceMessage))
+	}
+	if !xrayUnchanged && summary.XRayServiceMessage != "" {
+		payload.XRayServiceMessageBase64 = base64.StdEncoding.EncodeToString([]byte(summary.XRayServiceMessage))
 	}
 
 	var response heartbeatResponse
 	if err := a.postJSON("/agent/heartbeat", payload, &response); err != nil {
+		a.requeuePendingMetrics(batch)
 		return err
 	}
+	a.mu.Lock()
+	a.lastServiceMsgHash = serviceMsgHash
+	if a.protocolHasVless() && summary.XRayServiceMessage != "" {
+		a.lastXrayMsgHash = xrayMsgHash
+	}
+	a.mu.Unlock()
+
+	allSynced := true
 	if response.PanelAPIBaseURL != "" {
 		if err := a.updatePanelAPIBaseURL(response.PanelAPIBaseURL); err != nil {
+			allSynced = false
 			writeLog("warn", "panel API address synchronization skipped: %v", err)
 		}
 	}
 	if response.Upgrade != nil && strings.TrimSpace(response.Upgrade.DownloadURL) != "" {
 		a.scheduleSelfUpgrade(*response.Upgrade)
 	}
+	if response.ReportIntervalSeconds != nil {
+		if err := a.updateReportInterval(*response.ReportIntervalSeconds); err != nil {
+			allSynced = false
+			writeLog("warn", "report interval synchronization skipped: %v", err)
+		}
+	}
 	if response.WatchdogIntervalSeconds != nil {
 		if err := a.updateWatchdogInterval(*response.WatchdogIntervalSeconds); err != nil {
+			allSynced = false
 			writeLog("warn", "watchdog interval synchronization skipped: %v", err)
 		}
 	}
 	if response.UDPBufferMB != nil {
 		if err := a.updateUDPBuffer(*response.UDPBufferMB); err != nil {
+			allSynced = false
 			writeLog("warn", "UDP buffer synchronization skipped: %v", err)
 		}
 	}
@@ -632,16 +779,25 @@ func (a *agent) sendHeartbeat() error {
 			hopTarget.PortRange = ""
 		}
 		if err := a.updatePortHop(hopTarget); err != nil {
+			allSynced = false
 			writeLog("warn", "port hopping synchronization skipped: %v", err)
 		}
 	}
 	if response.Runtime != nil {
 		if err := a.updateRuntimeConfig(*response.Runtime); err != nil {
+			allSynced = false
 			writeLog("warn", "runtime configuration synchronization skipped: %v", err)
 		}
 	}
 	if response.CPUProtection != nil {
-		return a.updateCPUProtection(*response.CPUProtection)
+		if err := a.updateCPUProtection(*response.CPUProtection); err != nil {
+			return err
+		}
+	}
+	if allSynced && response.ConfigVersion != "" {
+		a.mu.Lock()
+		a.lastConfigVersion = response.ConfigVersion
+		a.mu.Unlock()
 	}
 	return nil
 }
@@ -760,14 +916,18 @@ func agentBinaryTarget() string {
 	}
 }
 
-func (a *agent) processNextTask() error {
+func (a *agent) processNextTaskLongPoll(ctx context.Context, client *http.Client) (bool, error) {
 	var response pullTaskResponse
-	if err := a.postJSON("/agent/tasks/pull", map[string]int{"node_id": a.cfg.NodeID}, &response); err != nil {
-		return err
+	reqPayload := map[string]int{
+		"node_id":      a.cfg.NodeID,
+		"wait_seconds": taskLongPollWaitSeconds,
+	}
+	if err := a.postJSONWithClient(ctx, client, "/agent/tasks/pull", reqPayload, &response); err != nil {
+		return false, err
 	}
 
 	if response.Task == nil || response.Task.ID < 1 {
-		return nil
+		return false, nil
 	}
 
 	result := a.executeTask(*response.Task)
@@ -788,7 +948,7 @@ func (a *agent) processNextTask() error {
 	}
 
 	if err := a.postJSON(fmt.Sprintf("/agent/tasks/%d/complete", response.Task.ID), completePayload, nil); err != nil {
-		return err
+		return true, err
 	}
 
 	if response.Task.Opcode == 11 && result.ExitCode == 0 {
@@ -798,7 +958,7 @@ func (a *agent) processNextTask() error {
 		}()
 	}
 
-	return nil
+	return true, nil
 }
 
 func (a *agent) executeTask(task task) commandResult {
@@ -931,6 +1091,15 @@ func (a *agent) invalidateServiceStatusCache(units ...string) {
 }
 
 func (a *agent) querySystemdStatus(unit string, forceRefresh bool) (string, string) {
+	if !forceRefresh {
+		a.statusCacheMu.Lock()
+		cached, ok := a.serviceStatusCache[unit]
+		a.statusCacheMu.Unlock()
+		if ok && time.Since(cached.detailAt) < serviceStatusDetailTTL {
+			return cached.status, cached.message
+		}
+	}
+
 	statusOutput, err := a.runSystemctl(5*time.Second, "is-active", unit)
 	hasErr := err != nil
 	activeState := strings.TrimSpace(statusOutput)
@@ -1543,16 +1712,43 @@ func (a *agent) ensureServiceFileLogging() error {
 		"StandardOutput=append:" + hysteriaLogPath + "\n" +
 		"StandardError=append:" + hysteriaLogPath + "\n"
 	existing, _ := os.ReadFile(dropInPath)
-	if string(existing) == content {
+	needReload := string(existing) != content
+	if needReload {
+		if err := os.WriteFile(dropInPath, []byte(content), 0o644); err != nil {
+			return err
+		}
+	}
+
+	a.ensureHysteriaLogrotate()
+
+	if !needReload {
 		return nil
 	}
-
-	if err := os.WriteFile(dropInPath, []byte(content), 0o644); err != nil {
-		return err
-	}
-
 	_, err := runCommand("systemctl daemon-reload")
 	return err
+}
+
+func (a *agent) ensureHysteriaLogrotate() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(hysteriaLogrotatePath), 0o755); err != nil {
+		return
+	}
+	content := hysteriaLogPath + " {\n" +
+		"    size 20M\n" +
+		"    rotate 3\n" +
+		"    missingok\n" +
+		"    notifempty\n" +
+		"    copytruncate\n" +
+		"    compress\n" +
+		"    delaycompress\n" +
+		"}\n"
+	existing, _ := os.ReadFile(hysteriaLogrotatePath)
+	if string(existing) == content {
+		return
+	}
+	_ = os.WriteFile(hysteriaLogrotatePath, []byte(content), 0o644)
 }
 
 func (a *agent) syncLocalAuth(taskPayload map[string]interface{}) commandResult {
@@ -1856,23 +2052,41 @@ func (a *agent) fetchStatsJSON(path string) (map[string]interface{}, error) {
 }
 
 func (a *agent) postJSON(path string, payload interface{}, target interface{}) error {
+	return a.postJSONWithClient(context.Background(), a.client, path, payload, target)
+}
+
+func (a *agent) postJSONWithClient(ctx context.Context, client *http.Client, path string, payload interface{}, target interface{}) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, a.panelAPIBaseURL()+path, bytes.NewReader(body))
+	requestBody := body
+	useGzip := false
+	if len(body) >= agentGzipMinBytes {
+		var compressed bytes.Buffer
+		gz := gzip.NewWriter(&compressed)
+		if _, wErr := gz.Write(body); wErr == nil && gz.Close() == nil && compressed.Len() < len(body) {
+			requestBody = compressed.Bytes()
+			useGzip = true
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.panelAPIBaseURL()+path, bytes.NewReader(requestBody))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if useGzip {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 	addAgentAuthHeaders(req, a.cfg.AgentID, a.cfg.AgentSecret, body)
 
 	finishDiagnostic := func(int, error) {}
 	if path == "/agent/heartbeat" {
 		finishDiagnostic = a.diagnoseRequest(req, "heartbeat")
 	}
-	resp, err := a.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		finishDiagnostic(0, err)
 		return err

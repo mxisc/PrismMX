@@ -54,22 +54,42 @@ func buildHysteriaConfig(node nodeRecord, users []userRecord, authURL string) st
 		obfsBlock = fmt.Sprintf("obfs:\n  type: salamander\n  salamander:\n    password: %s", node.ObfsPassword)
 	}
 
+	masqueradeBlock := ""
+	if normalizeMasqueradeType(node.MasqueradeType) == "string" {
+		masqueradeBlock = `masquerade:
+  type: string
+  string:
+    content: "Not Found"
+    headers:
+      content-type: text/plain; charset=utf-8
+    statusCode: 404`
+	} else {
+		masqueradeBlock = fmt.Sprintf(`masquerade:
+  type: proxy
+  proxy:
+    url: %s
+    rewriteHost: true`, node.MasqueradeURL)
+	}
+
 	return fmt.Sprintf(`listen: :%d
 %s
 %s
 %s
-masquerade:
-  type: proxy
-  proxy:
-    url: %s
-    rewriteHost: true
+%s
 bandwidth:
   up: %d mbps
   down: %d mbps
   disableLossCompensation: %t
 ignoreClientBandwidth: false
 %s
-`, node.ListenPort, tlsBlock, authBlock, obfsBlock, node.MasqueradeURL, node.BandwidthUpMbps, node.BandwidthDownMbps, node.DisableLossCompensation, trafficBlock)
+`, node.ListenPort, tlsBlock, authBlock, obfsBlock, masqueradeBlock, node.BandwidthUpMbps, node.BandwidthDownMbps, node.DisableLossCompensation, trafficBlock)
+}
+
+func normalizeMasqueradeType(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "string") {
+		return "string"
+	}
+	return "proxy"
 }
 
 func buildDisabledUserpassBlock(node nodeRecord) string {
