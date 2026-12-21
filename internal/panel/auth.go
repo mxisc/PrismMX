@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"regexp"
@@ -327,11 +326,6 @@ func validateAdminUsername(username string) error {
 	return nil
 }
 
-func sanitizeAuthUser(user authUser) authUser {
-	user.Permissions = permissionsForRole(user.Role)
-	return user
-}
-
 func httpSafeError(err error, fallback string) string {
 	if err == nil {
 		return fallback
@@ -362,11 +356,4 @@ func ensureHTTPSOrLocal(request *http.Request) bool {
 	}
 	ip := net.ParseIP(peer)
 	return ip != nil && ip.IsLoopback() && strings.EqualFold(strings.TrimSpace(request.Header.Get("X-Forwarded-Proto")), "https")
-}
-
-func parseDisplayName(username string) string {
-	if username == "" {
-		return "System Admin"
-	}
-	return fmt.Sprintf("%s", username)
 }

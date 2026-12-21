@@ -836,11 +836,6 @@ func (s *hysteriaService) resolveSubscriptionIdentity(ctx context.Context, publi
 	return decrypted.Username, nil
 }
 
-func (s *hysteriaService) renderUserSubscription(ctx context.Context, publicID string, token string, format subscriptionFormat) (string, error) {
-	content, _, err := s.renderUserSubscriptionWithOptions(ctx, publicID, token, format, routingModeAll)
-	return content, err
-}
-
 func (s *hysteriaService) renderUserSubscriptionWithOptions(ctx context.Context, publicID string, token string, format subscriptionFormat, rulesMode string) (string, int, error) {
 	username, err := s.resolveSubscriptionIdentity(ctx, publicID, token)
 	if err != nil {
@@ -866,11 +861,6 @@ func (s *hysteriaService) renderUserRuleProvider(ctx context.Context, publicID s
 		updateHours = settings.UpdateIntervalHours
 	}
 	return renderRuleProviderPayload(effective, action, tier, format), updateHours, nil
-}
-
-func (s *hysteriaService) renderSubscriptionForUsername(ctx context.Context, username string, format subscriptionFormat) (string, error) {
-	content, _, err := s.renderSubscriptionForUsernameWithOptions(ctx, username, format, routingModeAll)
-	return content, err
 }
 
 func (s *hysteriaService) renderSubscriptionForUsernameWithOptions(ctx context.Context, username string, format subscriptionFormat, rulesMode string) (string, int, error) {
@@ -921,10 +911,6 @@ func renderURISubscriptionEntries(entries []subscriptionEntry) string {
 		}
 	}
 	return strings.Join(lines, "\n") + "\n"
-}
-
-func renderClashSubscriptionEntries(entries []subscriptionEntry) string {
-	return renderClashSubscriptionEntriesWithRules(entries, []string{"  - MATCH,PROXY"})
 }
 
 func renderClashSubscriptionEntriesWithRules(entries []subscriptionEntry, ruleLines []string) string {
@@ -4180,13 +4166,6 @@ func boundedFloat64(value any, minValue float64, maxValue float64, fallback floa
 		return maxValue
 	}
 	return number
-}
-
-func boolToInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
 }
 
 func cloneMap(value map[string]any) map[string]any {

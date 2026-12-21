@@ -457,18 +457,6 @@ func envInt(fileValues map[string]string, key string, defaultValue int) int {
 	return parsed
 }
 
-func envBool(fileValues map[string]string, key string, defaultValue bool) bool {
-	value := strings.ToLower(envString(fileValues, key, ""))
-	switch value {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
-	default:
-		return defaultValue
-	}
-}
-
 func escapeEnvValue(value string) string {
 	if value == "" {
 		return `""`

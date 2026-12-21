@@ -95,15 +95,6 @@ func (a *App) checkNodeAlerts(parent context.Context) {
 	}
 }
 
-func (a *App) checkNodeAlert(ctx context.Context, cfg Config, n alertNode, send func(Config, string, string, string) error) {
-	key := "node_sample_alert_state_" + strconv.FormatInt(n.id, 10)
-	raw, exists, err := a.settings.get(ctx, key)
-	if err != nil {
-		return
-	}
-	a.checkNodeAlertWithState(ctx, cfg, n, key, raw, exists, send)
-}
-
 func (a *App) checkNodeAlertWithState(ctx context.Context, cfg Config, n alertNode, key string, raw string, exists bool, send func(Config, string, string, string) error) {
 	var state nodeAlertState
 	if exists && json.Unmarshal([]byte(raw), &state) != nil {

@@ -17,7 +17,6 @@ import type {
   NotificationSettings,
   NodeLogSource,
   PublicAppSettings,
-  RoutingRuleItem,
   RoutingRuleSettings,
   RoutingRulesPreview,
   RoutingRulesResponse,
@@ -294,24 +293,6 @@ export async function fetchLogs(nodeId?: number | null, source: NodeLogSource = 
   return request<RemoteCommandResult>(`/hysteria/logs?${params.toString()}`, { signal })
 }
 
-export async function fetchOnlineClients(nodeId?: number | null): Promise<HysteriaOnlineClient[]> {
-  if (await shouldUseMockPanel()) {
-    return getMockOnlineClients(nodeId)
-  }
-  const suffix = nodeId ? `?node_id=${nodeId}` : ''
-  const result = await request<PaginatedResult<HysteriaOnlineClient>>(`${`/hysteria/online${suffix}${suffix ? '&' : '?'}page=1&page_size=1`}`)
-  return result.items
-}
-
-export async function fetchStreams(nodeId?: number | null): Promise<HysteriaStreamItem[]> {
-  if (await shouldUseMockPanel()) {
-    return getMockStreams(nodeId)
-  }
-  const suffix = nodeId ? `?node_id=${nodeId}` : ''
-  const result = await request<PaginatedResult<HysteriaStreamItem>>(`${`/hysteria/streams${suffix}${suffix ? '&' : '?'}page=1&page_size=1`}`)
-  return result.items
-}
-
 export async function fetchOnlineClientPage(nodeId?: number | null, page = 1, pageSize = 10): Promise<PaginatedResult<HysteriaOnlineClient>> {
   if (await shouldUseMockPanel()) {
     const items = getMockOnlineClients(nodeId)
@@ -444,25 +425,6 @@ export async function fetchNodes(page = 1, pageSize = 10): Promise<PaginatedResu
     page_size: String(pageSize),
   })
   return request<PaginatedResult<HysteriaNodeConfig>>(`/nodes?${params.toString()}`)
-}
-
-export async function fetchUsers(page = 1, pageSize = 10, keyword = ''): Promise<PaginatedResult<HysteriaUser>> {
-  if (await shouldUseMockPanel()) {
-    let items = getMockUsers()
-    if (keyword.trim()) {
-      const lowered = keyword.trim().toLowerCase()
-      items = items.filter((item: HysteriaUser) => item.username.toLowerCase().includes(lowered))
-    }
-    return paginateMock(items, page, pageSize)
-  }
-  const params = new URLSearchParams({
-    page: String(page),
-    page_size: String(pageSize),
-  })
-  if (keyword.trim()) {
-    params.set('keyword', keyword.trim())
-  }
-  return request<PaginatedResult<HysteriaUser>>(`/users?${params.toString()}`)
 }
 
 export async function fetchLogicalUsers(page = 1, pageSize = 10, keyword = '', filter = 'all'): Promise<PaginatedResult<HysteriaLogicalUser>> {
@@ -680,23 +642,6 @@ export async function fetchRoutingRules(scope = 'all', username = ''): Promise<R
   return request<RoutingRulesResponse>(`/routing-rules${query ? `?${query}` : ''}`)
 }
 
-export async function createRoutingRule(payload: {
-  scope: string
-  username?: string
-  tier: string
-  match_type: string
-  pattern: string
-  action: string
-  priority: number
-  enabled: boolean
-  note?: string
-}): Promise<{ item: RoutingRuleItem }> {
-  return request<{ item: RoutingRuleItem }>('/routing-rules', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-}
-
 export type RoutingRuleBatchItem = {
   scope: string
   username?: string
@@ -732,23 +677,6 @@ export async function batchCreateRoutingRules(
   })
 }
 
-export async function updateRoutingRule(id: number, payload: {
-  scope: string
-  username?: string
-  tier: string
-  match_type: string
-  pattern: string
-  action: string
-  priority: number
-  enabled: boolean
-  note?: string
-}): Promise<{ item: RoutingRuleItem }> {
-  return request<{ item: RoutingRuleItem }>(`/routing-rules/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify(payload),
-  })
-}
-
 export async function syncRoutingRuleGroup(payload: {
   ids?: number[]
   scope: string
@@ -771,12 +699,6 @@ export async function deleteRoutingRuleGroup(ids: number[]): Promise<{ deleted: 
   return request<{ deleted: number }>('/routing-rules/group/delete', {
     method: 'POST',
     body: JSON.stringify({ ids }),
-  })
-}
-
-export async function deleteRoutingRule(id: number): Promise<void> {
-  await request<{ ok: boolean }>(`/routing-rules/${id}`, {
-    method: 'DELETE',
   })
 }
 

@@ -61,33 +61,6 @@ func (s *migrationService) ensureUpToDate(db *sql.DB) error {
 	return nil
 }
 
-func (s *migrationService) markAllAsApplied(db *sql.DB) error {
-	if s == nil || db == nil {
-		return errors.New("数据库不可用")
-	}
-	if err := s.ensureMigrationTable(db); err != nil {
-		return err
-	}
-	files, err := s.listMigrationFiles()
-	if err != nil {
-		return err
-	}
-	for _, filePath := range files {
-		fileName := filepath.Base(filePath)
-		applied, err := s.hasMigration(db, fileName)
-		if err != nil {
-			return err
-		}
-		if applied {
-			continue
-		}
-		if _, err := db.Exec(`INSERT INTO schema_migrations (filename) VALUES (?) ON DUPLICATE KEY UPDATE filename = VALUES(filename)`, fileName); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *migrationService) ensureMigrationTable(db *sql.DB) error {
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
 		id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
