@@ -35,6 +35,8 @@ const conflicts = ref<RoutingRuleConflict[]>([])
 const usernames = ref<string[]>([])
 const scopeFilter = ref<'all' | 'global' | 'user'>('all')
 const usernameFilter = ref('')
+const actionFilter = ref<'all' | RoutingRuleAction>('all')
+const keywordFilter = ref('')
 
 const settings = ref<RoutingRuleSettings>({
   default_action: 'PROXY',
@@ -77,11 +79,26 @@ const previewConflicts = ref<RoutingRuleConflict[]>([])
 const previewLoading = ref(false)
 
 const filteredItems = computed(() => {
+  const kw = keywordFilter.value.trim().toLowerCase()
   return items.value.filter((item) => {
     if (scopeFilter.value !== 'all' && item.scope !== scopeFilter.value) return false
     if (scopeFilter.value === 'user' && usernameFilter.value && item.username !== usernameFilter.value) return false
+    if (actionFilter.value !== 'all' && item.action !== actionFilter.value) return false
+    if (kw) {
+      const hay = `${item.pattern} ${item.note} ${item.match_type} ${item.username}`.toLowerCase()
+      if (!hay.includes(kw)) return false
+    }
     return true
   })
+})
+
+const isFiltered = computed(() => {
+  return (
+    scopeFilter.value !== 'all' ||
+    Boolean(usernameFilter.value) ||
+    actionFilter.value !== 'all' ||
+    keywordFilter.value.trim() !== ''
+  )
 })
 
 function errorMessage(error: unknown): string {
@@ -266,6 +283,16 @@ function openPreviewModal() {
   void refreshPreview()
 }
 
+async function copyPreviewYaml() {
+  if (!previewYaml.value) return
+  try {
+    await navigator.clipboard.writeText(previewYaml.value)
+    emit('notify', '已复制 YAML', 'success')
+  } catch {
+    emit('notify', '复制失败', 'error')
+  }
+}
+
 function actionLabel(action: RoutingRuleAction): string {
   switch (action) {
     case 'PROXY':
@@ -286,6 +313,12 @@ onMounted(() => {
   <section class="content-page routing-page">
     <article class="card routing-toolbar">
       <div class="routing-toolbar-row">
+        <input
+          v-model="keywordFilter"
+          type="search"
+          class="routing-search-input"
+          placeholder="搜索域名 / IP / 备注"
+        />
         <label class="routing-inline-field">
           <span>作用域</span>
           <select v-model="scopeFilter">
@@ -301,6 +334,16 @@ onMounted(() => {
             <option v-for="name in usernames" :key="name" :value="name">{{ name }}</option>
           </select>
         </label>
+        <label class="routing-inline-field">
+          <span>动作</span>
+          <select v-model="actionFilter">
+            <option value="all">全部</option>
+            <option value="DIRECT">直连</option>
+            <option value="PROXY">代理</option>
+            <option value="REJECT">拦截</option>
+          </select>
+        </label>
+        <span class="routing-divider" aria-hidden="true" />
         <label class="routing-inline-field">
           <span>兜底动作</span>
           <select v-model="settings.default_action" :disabled="!canManage">
@@ -332,52 +375,80 @@ onMounted(() => {
       </ul>
     </article>
 
-    <article class="card">
+    <article class="card routing-table-card">
+      <div class="routing-table-header">
+        <h3>分流规则</h3>
+        <span class="routing-count-badge">
+          {{ isFiltered ? `${filteredItems.length} / ${items.length} 条` : `共 ${items.length} 条` }}
+        </span>
+      </div>
       <div v-if="loading" class="empty-card"><p>加载中…</p></div>
-      <div v-else-if="!filteredItems.length" class="empty-card"><p>暂无分流规则</p></div>
-      <div v-else class="table-wrap">
-        <table class="data-table">
+      <div v-else-if="!filteredItems.length" class="empty-card"><p>暂无匹配的分流规则</p></div>
+      <div v-else class="routing-table-wrap">
+        <table class="routing-table">
           <thead>
             <tr>
-              <th>作用域</th>
-              <th>层级</th>
-              <th>类型</th>
-              <th>匹配内容</th>
-              <th>动作</th>
-              <th>优先级</th>
-              <th>状态</th>
-              <th>备注</th>
-              <th v-if="canManage">操作</th>
+              <th class="col-scope">作用域</th>
+              <th class="col-tier">层级</th>
+              <th class="col-type">类型</th>
+              <th class="col-pattern">匹配内容</th>
+              <th class="col-action">动作</th>
+              <th class="col-priority">优先级</th>
+              <th class="col-status">状态</th>
+              <th class="col-note">备注</th>
+              <th v-if="canManage" class="col-ops">操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in filteredItems" :key="item.id">
-              <td>{{ item.scope === 'global' ? '全局' : item.username }}</td>
-              <td>
-                <span class="status-pill" :class="item.tier === 'force' ? 'warning' : 'neutral'">
+            <tr v-for="item in filteredItems" :key="item.id" :class="{ 'is-disabled': !item.enabled }">
+              <td class="col-scope">
+                <span class="routing-scope-badge" :class="item.scope === 'global' ? 'is-global' : 'is-user'">
+                  {{ item.scope === 'global' ? '全局' : item.username }}
+                </span>
+              </td>
+              <td class="col-tier">
+                <span
+                  class="routing-pill"
+                  :class="item.scope === 'user' ? 'is-user-tier' : item.tier === 'force' ? 'is-warning' : 'is-neutral'"
+                >
                   {{ item.scope === 'user' ? '用户覆盖' : item.tier === 'force' ? '强制' : '推荐' }}
                 </span>
               </td>
-              <td><code>{{ item.match_type }}</code></td>
-              <td><code>{{ item.pattern }}</code></td>
-              <td>
-                <span class="status-pill" :class="item.action === 'PROXY' ? 'accent' : item.action === 'REJECT' ? 'danger' : 'success'">
+              <td class="col-type">
+                <code class="routing-type-code">{{ item.match_type }}</code>
+              </td>
+              <td class="col-pattern">
+                <code class="routing-pattern-code" :title="item.pattern">{{ item.pattern }}</code>
+              </td>
+              <td class="col-action">
+                <span
+                  class="routing-pill"
+                  :class="item.action === 'PROXY' ? 'is-accent' : item.action === 'REJECT' ? 'is-danger' : 'is-success'"
+                >
                   {{ actionLabel(item.action) }}
                 </span>
               </td>
-              <td>{{ item.priority }}</td>
-              <td>
-                <ToggleSwitch
-                  :model-value="item.enabled"
-                  label="启用规则"
-                  :disabled="!canManage || saving"
-                  @update:model-value="(val) => handleToggleEnabled(item, val)"
-                />
+              <td class="col-priority">
+                <span class="routing-priority-num">{{ item.priority }}</span>
               </td>
-              <td>{{ item.note || '—' }}</td>
-              <td v-if="canManage" class="table-actions">
-                <button class="secondary compact-button" @click="openEditModal(item)">编辑</button>
-                <button class="secondary compact-button danger-button" @click="handleDeleteRule(item)">删除</button>
+              <td class="col-status">
+                <div class="routing-status-cell">
+                  <ToggleSwitch
+                    :model-value="item.enabled"
+                    label="启用规则"
+                    :disabled="!canManage || saving"
+                    @update:model-value="(val) => handleToggleEnabled(item, val)"
+                  />
+                </div>
+              </td>
+              <td class="col-note">
+                <span class="routing-note-text" :title="item.note || ''">{{ item.note || '—' }}</span>
+              </td>
+              <td v-if="canManage" class="col-ops">
+                <div class="routing-row-actions">
+                  <button class="secondary compact-button" @click="openEditModal(item)">编辑</button>
+                  <button class="secondary compact-button danger-button" @click="handleDeleteRule(item)">删除</button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -385,13 +456,13 @@ onMounted(() => {
       </div>
     </article>
 
-    <div v-if="showEditorModal" class="modal-overlay">
+    <div v-if="showEditorModal" class="modal-overlay" @click.self="showEditorModal = false">
       <section class="modal-card routing-modal-card">
-        <div class="section-head">
+        <div class="section-head routing-modal-head">
           <h3>{{ editingId === null ? '新增分流规则' : '编辑分流规则' }}</h3>
           <button class="secondary compact-button" @click="showEditorModal = false">关闭</button>
         </div>
-        <div class="modal-form-grid">
+        <div class="form-grid two-up-grid modal-form-grid">
           <label class="form-field">
             <span>作用域</span>
             <select v-model="editorForm.scope">
@@ -431,7 +502,7 @@ onMounted(() => {
               <option value="REJECT">拦截</option>
             </select>
           </label>
-          <label class="form-field">
+          <label class="form-field wide-field">
             <span>匹配内容</span>
             <input v-model="editorForm.pattern" type="text" placeholder="example.com 或 1.2.3.0/24" />
           </label>
@@ -443,25 +514,27 @@ onMounted(() => {
             <span>备注</span>
             <input v-model="editorForm.note" type="text" />
           </label>
-          <label class="form-field">
+        </div>
+        <div class="routing-modal-footer">
+          <div class="routing-inline-switch">
             <span>启用</span>
             <ToggleSwitch v-model="editorForm.enabled" label="启用规则" />
-          </label>
-        </div>
-        <div class="card-actions">
-          <button class="secondary" @click="showEditorModal = false">取消</button>
-          <button class="primary" :disabled="saving" @click="handleSaveRule">{{ saving ? '保存中...' : '保存' }}</button>
+          </div>
+          <div class="routing-modal-actions">
+            <button class="secondary" @click="showEditorModal = false">取消</button>
+            <button class="primary" :disabled="saving" @click="handleSaveRule">{{ saving ? '保存中...' : '保存' }}</button>
+          </div>
         </div>
       </section>
     </div>
 
-    <div v-if="showBatchModal" class="modal-overlay">
-      <section class="modal-card routing-modal-card">
-        <div class="section-head">
+    <div v-if="showBatchModal" class="modal-overlay" @click.self="showBatchModal = false">
+      <section class="modal-card routing-modal-batch">
+        <div class="section-head routing-modal-head">
           <h3>批量导入分流规则</h3>
           <button class="secondary compact-button" @click="showBatchModal = false">关闭</button>
         </div>
-        <div class="modal-form-grid">
+        <div class="form-grid two-up-grid modal-form-grid">
           <label class="form-field">
             <span>作用域</span>
             <select v-model="batchForm.scope">
@@ -509,25 +582,37 @@ onMounted(() => {
             <span>备注</span>
             <input v-model="batchForm.note" type="text" />
           </label>
+          <label class="form-field wide-field">
+            <span>匹配列表（每行一条）</span>
+            <textarea
+              v-model="batchForm.patterns"
+              class="config-editor routing-code-textarea"
+              rows="7"
+              placeholder="openai.com&#10;claude.ai"
+              spellcheck="false"
+            />
+          </label>
         </div>
-        <label class="form-field" style="margin-top: 12px;">
-          <span>匹配列表（每行一条）</span>
-          <textarea v-model="batchForm.patterns" class="config-editor" rows="7" placeholder="openai.com&#10;claude.ai" spellcheck="false"></textarea>
-        </label>
-        <div class="card-actions">
-          <button class="secondary" @click="showBatchModal = false">取消</button>
-          <button class="primary" :disabled="saving" @click="handleBatchImport">{{ saving ? '导入中...' : '导入' }}</button>
+        <div class="routing-modal-footer">
+          <div class="routing-inline-switch">
+            <span>启用</span>
+            <ToggleSwitch v-model="batchForm.enabled" label="启用规则" />
+          </div>
+          <div class="routing-modal-actions">
+            <button class="secondary" @click="showBatchModal = false">取消</button>
+            <button class="primary" :disabled="saving" @click="handleBatchImport">{{ saving ? '导入中...' : '导入' }}</button>
+          </div>
         </div>
       </section>
     </div>
 
-    <div v-if="showPreviewModal" class="modal-overlay">
-      <section class="modal-card routing-modal-card">
-        <div class="section-head">
+    <div v-if="showPreviewModal" class="modal-overlay" @click.self="showPreviewModal = false">
+      <section class="modal-card routing-modal-preview">
+        <div class="section-head routing-modal-head">
           <h3>下发规则预览</h3>
           <button class="secondary compact-button" @click="showPreviewModal = false">关闭</button>
         </div>
-        <div class="routing-toolbar-row" style="margin-bottom: 12px;">
+        <div class="routing-preview-bar">
           <label class="routing-inline-field">
             <span>用户</span>
             <select v-model="previewUsername" @change="refreshPreview">
@@ -543,16 +628,497 @@ onMounted(() => {
               <option value="off">纯节点（off）</option>
             </select>
           </label>
+          <div class="routing-toolbar-actions">
+            <button class="secondary compact-button" :disabled="previewLoading || !previewYaml" @click="copyPreviewYaml">
+              复制 YAML
+            </button>
+          </div>
         </div>
-        <ul v-if="previewConflicts.length" class="routing-conflict-list" style="margin-bottom: 12px;">
+        <ul v-if="previewConflicts.length" class="routing-conflict-list routing-preview-conflicts">
           <li v-for="(conflict, index) in previewConflicts" :key="index">{{ conflict.message }}</li>
         </ul>
-        <textarea class="config-editor" :value="previewLoading ? '加载中…' : previewYaml" rows="12" readonly spellcheck="false"></textarea>
+        <textarea
+          class="config-editor routing-code-textarea"
+          :value="previewLoading ? '加载中…' : previewYaml"
+          rows="14"
+          readonly
+          spellcheck="false"
+        />
       </section>
     </div>
   </section>
 </template>
 
 <style scoped>
-.routing-page{gap:16px}.routing-toolbar{padding:16px 20px}.routing-toolbar-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.routing-inline-field{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted)}.routing-inline-field select,.routing-inline-field input{height:38px;padding:0 10px;border-radius:10px;border:1px solid var(--panel-border);background:var(--panel-bg-soft);color:var(--text-main);font:inherit;font-size:12px}.routing-inline-field input{width:76px}.routing-inline-switch{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted)}.routing-toolbar-actions{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap}.routing-conflict-card{border:1px solid rgba(251,191,36,.32);padding:14px 18px}.routing-conflict-title{font-size:13px;font-weight:600;color:var(--warning);margin-bottom:8px}.routing-conflict-list{margin:0;padding-left:18px;font-size:12px;line-height:1.7;color:var(--text-muted)}.routing-modal-card{width:min(760px,100%)}.table-actions{display:flex;gap:6px;white-space:nowrap}
+.routing-page {
+  display: grid;
+  gap: 16px;
+}
+
+.routing-toolbar {
+  padding: 14px 18px;
+}
+
+.routing-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.routing-search-input {
+  width: 196px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel-bg-soft);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 13px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.routing-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.routing-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.routing-inline-field select,
+.routing-inline-field input {
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel-bg-soft);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 13px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.routing-inline-field input {
+  width: 72px;
+  text-align: center;
+}
+
+.routing-search-input:focus,
+.routing-inline-field select:focus,
+.routing-inline-field input:focus {
+  outline: none;
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.routing-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--panel-border-strong);
+  flex: none;
+}
+
+.routing-inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.routing-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.routing-toolbar-actions button {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.routing-conflict-card {
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  padding: 14px 18px;
+}
+
+.routing-conflict-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--warning);
+  margin-bottom: 8px;
+}
+
+.routing-conflict-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+
+.routing-table-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.routing-table-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.routing-table-header h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.routing-count-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel-bg-soft);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.routing-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(96, 165, 250, 0.45) var(--panel-bg-soft);
+}
+
+.routing-table-wrap::-webkit-scrollbar {
+  height: 8px;
+}
+
+.routing-table-wrap::-webkit-scrollbar-track {
+  background: var(--panel-bg-soft);
+}
+
+.routing-table-wrap::-webkit-scrollbar-thumb {
+  background: rgba(96, 165, 250, 0.42);
+  border-radius: 999px;
+}
+
+.routing-table-wrap::-webkit-scrollbar-thumb:hover {
+  background: rgba(96, 165, 250, 0.65);
+}
+
+.routing-table {
+  width: 100%;
+  min-width: 920px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.routing-table thead th {
+  padding: 11px 14px;
+  background: rgba(15, 23, 42, 0.72);
+  border-bottom: 1px solid var(--panel-border-strong);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.routing-table tbody td {
+  padding: 11px 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.09);
+  font-size: 13px;
+  color: var(--text-main);
+  vertical-align: middle;
+}
+
+.routing-table tbody tr {
+  transition: background-color 0.14s ease;
+}
+
+.routing-table tbody tr:hover {
+  background: rgba(79, 140, 255, 0.06);
+}
+
+.routing-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.routing-table tbody tr.is-disabled {
+  opacity: 0.52;
+}
+
+.col-scope {
+  width: 96px;
+}
+
+.col-tier {
+  width: 96px;
+}
+
+.col-type {
+  width: 148px;
+}
+
+.col-pattern {
+  width: 28%;
+}
+
+.col-action {
+  width: 84px;
+}
+
+.col-priority {
+  width: 72px;
+  text-align: center !important;
+}
+
+.col-status {
+  width: 72px;
+  text-align: center !important;
+}
+
+.col-note {
+  width: auto;
+}
+
+.col-ops {
+  width: 132px;
+  text-align: right !important;
+}
+
+.routing-scope-badge,
+.routing-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.routing-scope-badge.is-global {
+  color: var(--text-muted);
+  background: rgba(148, 163, 184, 0.1);
+  border-color: rgba(148, 163, 184, 0.18);
+}
+
+.routing-scope-badge.is-user {
+  color: #93c5fd;
+  background: rgba(79, 140, 255, 0.14);
+  border-color: rgba(79, 140, 255, 0.3);
+}
+
+.routing-pill.is-warning {
+  color: #fcd34d;
+  background: rgba(251, 191, 36, 0.14);
+  border-color: rgba(251, 191, 36, 0.28);
+}
+
+.routing-pill.is-user-tier {
+  color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(99, 102, 241, 0.32);
+}
+
+.routing-pill.is-neutral {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+.routing-pill.is-success {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.28);
+}
+
+.routing-pill.is-accent {
+  color: #93c5fd;
+  background: rgba(79, 140, 255, 0.16);
+  border-color: rgba(79, 140, 255, 0.32);
+}
+
+.routing-pill.is-danger {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.15);
+  border-color: rgba(248, 113, 113, 0.3);
+}
+
+.routing-type-code {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.routing-pattern-code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.routing-priority-num {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.routing-status-cell {
+  display: flex;
+  justify-content: center;
+}
+
+.routing-status-cell :deep(.toggle-switch) {
+  width: 38px;
+  height: 22px;
+  padding: 3px;
+}
+
+.routing-status-cell :deep(.toggle-switch span) {
+  width: 14px;
+  height: 14px;
+}
+
+.routing-status-cell :deep(.toggle-switch.enabled span) {
+  transform: translateX(16px);
+}
+
+.routing-note-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.routing-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.routing-row-actions .compact-button {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.routing-modal-card {
+  width: min(600px, 100%);
+}
+
+.routing-modal-batch {
+  width: min(640px, 100%);
+}
+
+.routing-modal-preview {
+  width: min(740px, 100%);
+}
+
+.routing-modal-head {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.routing-modal-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.routing-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--panel-border);
+}
+
+.routing-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.routing-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 16px 0 12px;
+}
+
+.routing-preview-conflicts {
+  margin-bottom: 12px;
+}
+
+.routing-code-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(96, 165, 250, 0.45) var(--panel-bg-soft);
+}
+
+@media (max-width: 720px) {
+  .routing-divider {
+    display: none;
+  }
+
+  .routing-search-input {
+    width: 100%;
+  }
+
+  .routing-toolbar-actions {
+    margin-left: 0;
+  }
+
+  .routing-modal-card .two-up-grid,
+  .routing-modal-batch .two-up-grid {
+    grid-template-columns: 1fr;
+  }
+}
 </style>
