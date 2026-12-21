@@ -8,7 +8,7 @@ import NodeObfsSettings from './components/NodeObfsSettings.vue'
 import CPUProtectionDialog from './components/CPUProtectionDialog.vue'
 import VersionUpdateDialog from './components/VersionUpdateDialog.vue'
 import type { ECharts } from 'echarts/core'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchCurrentSession, getStoredSession, login, logout } from './services/authService'
 import {
   createAdmin,
@@ -558,8 +558,41 @@ function ensureSectionAccess() {
   }
 }
 
+const SECTION_STORAGE_KEY = 'mxinhy_current_section'
+
+function parseSectionId(raw: string | null | undefined): SectionId | null {
+  const normalized = (raw ?? '').trim()
+  return sections.some((item) => item.id === normalized) ? (normalized as SectionId) : null
+}
+
+function readInitialSection(): SectionId {
+  if (typeof window === 'undefined') return 'overview'
+  const fromHash = parseSectionId(window.location.hash.replace(/^#\/?/, ''))
+  if (fromHash) return fromHash
+  try {
+    const fromStorage = parseSectionId(window.sessionStorage.getItem(SECTION_STORAGE_KEY))
+    if (fromStorage) return fromStorage
+  } catch {
+    // ignore storage errors
+  }
+  return 'overview'
+}
+
+function syncSectionLocation(id: SectionId) {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(SECTION_STORAGE_KEY, id)
+  } catch {
+    // ignore storage errors
+  }
+  const targetHash = `#${id}`
+  if (window.location.hash !== targetHash) {
+    window.history.replaceState(null, '', targetHash)
+  }
+}
+
 const panel = ref<HysteriaPanelState>(createEmptyPanelState())
-const currentSection = ref<SectionId>('overview')
+const currentSection = ref<SectionId>(readInitialSection())
 const session = ref<AuthSession | null>(null)
 const appVersion = ref(import.meta.env.VITE_APP_VERSION || 'dev')
 const latestVersion = ref<string | null>(null)
@@ -1741,9 +1774,8 @@ async function bootstrap() {
     return
   }
 
-  authChecked.value = true
-
   if (setupStatus.value?.requiresSetup) {
+    authChecked.value = true
     return
   }
 
@@ -1767,6 +1799,9 @@ async function bootstrap() {
   }
 
   if (session.value) {
+    ensureSectionAccess()
+    syncSectionLocation(currentSection.value)
+    authChecked.value = true
     try {
       await loadState()
       if (hasPermission('panel.view')) {
@@ -1781,6 +1816,8 @@ async function bootstrap() {
     } catch (error) {
       showToast(getErrorMessage(error), 'error')
     }
+  } else {
+    authChecked.value = true
   }
 
   // 异步检查版本更新，不阻塞任何流程
@@ -1857,8 +1894,23 @@ function handleAppVisibilityChange() {
   }
 }
 
+function handleHashChange() {
+  if (!session.value) return
+  const target = parseSectionId(window.location.hash.replace(/^#\/?/, ''))
+  if (target && target !== currentSection.value) {
+    void setSection(target)
+  }
+}
+
+watch(currentSection, (id) => {
+  if (session.value) {
+    syncSectionLocation(id)
+  }
+})
+
 onMounted(() => {
   window.addEventListener('resize', resizeTrafficChart)
+  window.addEventListener('hashchange', handleHashChange)
   document.addEventListener('visibilitychange', handleAppVisibilityChange)
   void bootstrap()
 })
@@ -1869,6 +1921,7 @@ onBeforeUnmount(() => {
   stopAuditLogAutoRefreshTimer()
   stopUserTrafficStatsTimer()
   window.removeEventListener('resize', resizeTrafficChart)
+  window.removeEventListener('hashchange', handleHashChange)
   document.removeEventListener('visibilitychange', handleAppVisibilityChange)
   trafficChart?.dispose()
   trafficChart = null
@@ -2067,6 +2120,14 @@ async function handleLogout() {
   nodeRuntimeStatuses.value = {}
   selectedLogNodeId.value = null
   clearToast()
+  try {
+    window.sessionStorage.removeItem(SECTION_STORAGE_KEY)
+  } catch {
+    // ignore storage errors
+  }
+  if (window.location.hash) {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+  }
   currentSection.value = 'overview'
   showNodeModal.value = false
   showUserModal.value = false

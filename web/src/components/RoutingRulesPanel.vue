@@ -8,6 +8,7 @@ import {
   fetchRoutingRulesPreview,
   updateRoutingRule,
   updateRoutingRuleSettings,
+  type RoutingRuleBatchItem,
 } from '../services/hysteriaService'
 import type {
   RoutingRuleAction,
@@ -59,6 +60,8 @@ const editorForm = ref({
 })
 
 const showBatchModal = ref(false)
+const batchImportMode = ref<'text' | 'json'>('text')
+const batchJsonText = ref('')
 const batchForm = ref({
   scope: 'global' as RoutingRuleScope,
   username: '',
@@ -70,6 +73,10 @@ const batchForm = ref({
   enabled: true,
   note: '',
 })
+
+const showExportModal = ref(false)
+const exportScope = ref<'filtered' | 'all'>('filtered')
+const exportFormat = ref<'json' | 'yaml' | 'text'>('json')
 
 const showPreviewModal = ref(false)
 const previewUsername = ref('')
@@ -101,6 +108,44 @@ const isFiltered = computed(() => {
   )
 })
 
+const exportSourceItems = computed(() => {
+  return exportScope.value === 'all' ? items.value : filteredItems.value
+})
+
+const exportContent = computed(() => {
+  const list = exportSourceItems.value
+  if (exportFormat.value === 'json') {
+    const rules = list.map((item) => ({
+      scope: item.scope,
+      username: item.scope === 'user' ? item.username : '',
+      tier: item.scope === 'user' ? 'normal' : item.tier,
+      match_type: item.match_type,
+      pattern: item.pattern,
+      action: item.action,
+      priority: item.priority,
+      enabled: item.enabled,
+      note: item.note || '',
+    }))
+    return JSON.stringify(
+      {
+        exported_at: new Date().toISOString(),
+        rules,
+      },
+      null,
+      2,
+    )
+  }
+  if (exportFormat.value === 'yaml') {
+    if (!list.length) return 'rules: []\n'
+    const lines = list.map((item) => {
+      const suffix = item.match_type === 'IP-CIDR' || item.match_type === 'IP-CIDR6' ? ',no-resolve' : ''
+      return `  - ${item.match_type},${item.pattern},${item.action}${suffix}`
+    })
+    return `rules:\n${lines.join('\n')}\n`
+  }
+  return list.map((item) => item.pattern).join('\n') + (list.length ? '\n' : '')
+})
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : '操作失败'
 }
@@ -122,11 +167,15 @@ async function loadRules() {
 
 async function handleSaveSettings() {
   if (!props.canManage || saving.value) return
+  const hours = Number(settings.value.update_interval_hours)
+  settings.value.update_interval_hours = Number.isFinite(hours)
+    ? Math.min(720, Math.max(1, Math.round(hours)))
+    : 24
   saving.value = true
   try {
     const res = await updateRoutingRuleSettings(settings.value)
     settings.value = { ...res.settings }
-    emit('notify', '分流策略已保存', 'success')
+    emit('notify', '分流策略已生效', 'success')
   } catch (error) {
     emit('notify', errorMessage(error), 'error')
   } finally {
@@ -177,10 +226,10 @@ async function handleSaveRule() {
     }
     if (editingId.value === null) {
       await createRoutingRule(payload)
-      emit('notify', '规则已创建', 'success')
+      emit('notify', '规则已保存并生效', 'success')
     } else {
       await updateRoutingRule(editingId.value, payload)
-      emit('notify', '规则已更新', 'success')
+      emit('notify', '规则已更新并生效', 'success')
     }
     showEditorModal.value = false
     await loadRules()
@@ -206,6 +255,7 @@ async function handleToggleEnabled(item: RoutingRuleItem, nextValue: boolean) {
       enabled: nextValue,
       note: item.note,
     })
+    emit('notify', nextValue ? '规则已启用并生效' : '规则已停用并生效', 'success')
     await loadRules()
   } catch (error) {
     emit('notify', errorMessage(error), 'error')
@@ -220,7 +270,7 @@ async function handleDeleteRule(item: RoutingRuleItem) {
   saving.value = true
   try {
     await deleteRoutingRule(item.id)
-    emit('notify', '规则已删除', 'success')
+    emit('notify', '规则已删除并生效', 'success')
     await loadRules()
   } catch (error) {
     emit('notify', errorMessage(error), 'error')
@@ -230,6 +280,8 @@ async function handleDeleteRule(item: RoutingRuleItem) {
 }
 
 function openBatchModal() {
+  batchImportMode.value = 'text'
+  batchJsonText.value = ''
   batchForm.value = {
     scope: scopeFilter.value === 'user' ? 'user' : 'global',
     username: scopeFilter.value === 'user' ? usernameFilter.value || usernames.value[0] || '' : '',
@@ -244,23 +296,114 @@ function openBatchModal() {
   showBatchModal.value = true
 }
 
+function handleBatchFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  const reader = new FileReader()
+  reader.onload = () => {
+    batchJsonText.value = typeof reader.result === 'string' ? reader.result : ''
+  }
+  reader.onerror = () => {
+    emit('notify', '读取文件失败', 'error')
+  }
+  reader.readAsText(file)
+  input.value = ''
+}
+
+function parseBatchJsonItems(raw: string): RoutingRuleBatchItem[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new Error('JSON 格式无效')
+  }
+  const arr = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { rules?: unknown }).rules)
+      ? (parsed as { rules: unknown[] }).rules
+      : null
+  if (!arr || !arr.length) {
+    throw new Error('未找到有效的规则数组')
+  }
+  return arr.map((entry, idx) => {
+    if (!entry || typeof entry !== 'object') {
+      throw new Error(`第 ${idx + 1} 条规则格式无效`)
+    }
+    const obj = entry as Record<string, unknown>
+    const scope = obj.scope === 'user' ? 'user' : 'global'
+    const tier = scope === 'user' ? 'normal' : obj.tier === 'force' ? 'force' : 'normal'
+    return {
+      scope,
+      username: scope === 'user' ? String(obj.username ?? '') : '',
+      tier,
+      match_type: String(obj.match_type ?? 'DOMAIN-SUFFIX'),
+      pattern: String(obj.pattern ?? ''),
+      action: String(obj.action ?? 'DIRECT'),
+      priority: typeof obj.priority === 'number' ? obj.priority : Number(obj.priority ?? 100) || 100,
+      enabled: typeof obj.enabled === 'boolean' ? obj.enabled : true,
+      note: typeof obj.note === 'string' ? obj.note : '',
+    }
+  })
+}
+
 async function handleBatchImport() {
   if (!props.canManage || saving.value) return
   saving.value = true
   try {
-    const res = await batchCreateRoutingRules({
-      ...batchForm.value,
-      tier: batchForm.value.scope === 'user' ? 'normal' : batchForm.value.tier,
-      username: batchForm.value.scope === 'user' ? batchForm.value.username : '',
-    })
+    const res =
+      batchImportMode.value === 'json'
+        ? await batchCreateRoutingRules({ items: parseBatchJsonItems(batchJsonText.value) })
+        : await batchCreateRoutingRules({
+            ...batchForm.value,
+            tier: batchForm.value.scope === 'user' ? 'normal' : batchForm.value.tier,
+            username: batchForm.value.scope === 'user' ? batchForm.value.username : '',
+          })
     showBatchModal.value = false
-    emit('notify', `导入完成：新增 ${res.created} 条，更新 ${res.updated} 条`, 'success')
+    emit('notify', `导入完成并已生效：新增 ${res.created} 条，更新 ${res.updated} 条`, 'success')
     await loadRules()
   } catch (error) {
     emit('notify', errorMessage(error), 'error')
   } finally {
     saving.value = false
   }
+}
+
+function openExportModal() {
+  exportScope.value = isFiltered.value ? 'filtered' : 'all'
+  exportFormat.value = 'json'
+  showExportModal.value = true
+}
+
+async function copyTextContent(content: string, label: string) {
+  if (!content) return
+  try {
+    await navigator.clipboard.writeText(content)
+    emit('notify', `已复制${label}`, 'success')
+  } catch {
+    emit('notify', '复制失败', 'error')
+  }
+}
+
+function downloadExportFile() {
+  const content = exportContent.value
+  if (!content) return
+  const ext = exportFormat.value === 'json' ? 'json' : exportFormat.value === 'yaml' ? 'yaml' : 'txt'
+  const mime =
+    exportFormat.value === 'json'
+      ? 'application/json;charset=utf-8'
+      : exportFormat.value === 'yaml'
+        ? 'text/yaml;charset=utf-8'
+        : 'text/plain;charset=utf-8'
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `routing-rules.${ext}`
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
 }
 
 async function refreshPreview() {
@@ -281,16 +424,6 @@ function openPreviewModal() {
   previewMode.value = 'all'
   showPreviewModal.value = true
   void refreshPreview()
-}
-
-async function copyPreviewYaml() {
-  if (!previewYaml.value) return
-  try {
-    await navigator.clipboard.writeText(previewYaml.value)
-    emit('notify', '已复制 YAML', 'success')
-  } catch {
-    emit('notify', '复制失败', 'error')
-  }
 }
 
 function actionLabel(action: RoutingRuleAction): string {
@@ -346,22 +479,34 @@ onMounted(() => {
         <span class="routing-divider" aria-hidden="true" />
         <label class="routing-inline-field">
           <span>兜底动作</span>
-          <select v-model="settings.default_action" :disabled="!canManage">
+          <select v-model="settings.default_action" :disabled="!canManage || saving" @change="handleSaveSettings">
             <option value="PROXY">代理</option>
             <option value="DIRECT">直连</option>
           </select>
         </label>
         <label class="routing-inline-field">
           <span>更新周期(h)</span>
-          <input v-model.number="settings.update_interval_hours" type="number" min="1" max="720" :disabled="!canManage" />
+          <input
+            v-model.number="settings.update_interval_hours"
+            type="number"
+            min="1"
+            max="720"
+            :disabled="!canManage || saving"
+            @change="handleSaveSettings"
+          />
         </label>
         <div class="routing-inline-switch">
           <span>局域网直连</span>
-          <ToggleSwitch v-model="settings.bypass_private" label="局域网直连" :disabled="!canManage" />
+          <ToggleSwitch
+            v-model="settings.bypass_private"
+            label="局域网直连"
+            :disabled="!canManage || saving"
+            @update:model-value="handleSaveSettings"
+          />
         </div>
         <div class="routing-toolbar-actions">
-          <button v-if="canManage" class="secondary compact-button" :disabled="saving" @click="handleSaveSettings">保存策略</button>
           <button class="secondary compact-button" @click="openPreviewModal">预览下发</button>
+          <button class="secondary compact-button" @click="openExportModal">批量导出</button>
           <button v-if="canManage" class="secondary compact-button" @click="openBatchModal">批量导入</button>
           <button v-if="canManage" class="primary compact-button" @click="openCreateModal">新增规则</button>
         </div>
@@ -534,7 +679,25 @@ onMounted(() => {
           <h3>批量导入分流规则</h3>
           <button class="secondary compact-button" @click="showBatchModal = false">关闭</button>
         </div>
-        <div class="form-grid two-up-grid modal-form-grid">
+        <div class="routing-mode-tabs">
+          <button
+            type="button"
+            class="routing-mode-tab"
+            :class="{ active: batchImportMode === 'text' }"
+            @click="batchImportMode = 'text'"
+          >
+            逐行文本
+          </button>
+          <button
+            type="button"
+            class="routing-mode-tab"
+            :class="{ active: batchImportMode === 'json' }"
+            @click="batchImportMode = 'json'"
+          >
+            JSON 备份
+          </button>
+        </div>
+        <div v-if="batchImportMode === 'text'" class="form-grid two-up-grid modal-form-grid">
           <label class="form-field">
             <span>作用域</span>
             <select v-model="batchForm.scope">
@@ -593,16 +756,76 @@ onMounted(() => {
             />
           </label>
         </div>
+        <div v-else class="routing-json-import">
+          <div class="routing-json-import-bar">
+            <label class="secondary compact-button routing-file-trigger">
+              选择 JSON 文件
+              <input type="file" accept=".json,application/json" hidden @change="handleBatchFileChange" />
+            </label>
+          </div>
+          <label class="form-field">
+            <span>JSON 内容</span>
+            <textarea
+              v-model="batchJsonText"
+              class="config-editor routing-code-textarea"
+              rows="11"
+              placeholder='{"rules":[{"scope":"global","tier":"normal","match_type":"DOMAIN-SUFFIX","pattern":"example.com","action":"PROXY","priority":100,"enabled":true}]}'
+              spellcheck="false"
+            />
+          </label>
+        </div>
         <div class="routing-modal-footer">
-          <div class="routing-inline-switch">
+          <div v-if="batchImportMode === 'text'" class="routing-inline-switch">
             <span>启用</span>
             <ToggleSwitch v-model="batchForm.enabled" label="启用规则" />
           </div>
+          <span v-else />
           <div class="routing-modal-actions">
             <button class="secondary" @click="showBatchModal = false">取消</button>
             <button class="primary" :disabled="saving" @click="handleBatchImport">{{ saving ? '导入中...' : '导入' }}</button>
           </div>
         </div>
+      </section>
+    </div>
+
+    <div v-if="showExportModal" class="modal-overlay" @click.self="showExportModal = false">
+      <section class="modal-card routing-modal-preview">
+        <div class="section-head routing-modal-head">
+          <h3>批量导出分流规则</h3>
+          <button class="secondary compact-button" @click="showExportModal = false">关闭</button>
+        </div>
+        <div class="routing-preview-bar">
+          <label class="routing-inline-field">
+            <span>导出范围</span>
+            <select v-model="exportScope">
+              <option value="filtered">当前筛选（{{ filteredItems.length }} 条）</option>
+              <option value="all">全部规则（{{ items.length }} 条）</option>
+            </select>
+          </label>
+          <label class="routing-inline-field">
+            <span>导出格式</span>
+            <select v-model="exportFormat">
+              <option value="json">JSON 备份（可再导入）</option>
+              <option value="yaml">Clash 规则（YAML）</option>
+              <option value="text">纯匹配列表</option>
+            </select>
+          </label>
+          <div class="routing-toolbar-actions">
+            <button class="secondary compact-button" :disabled="!exportSourceItems.length" @click="copyTextContent(exportContent, '导出内容')">
+              复制内容
+            </button>
+            <button class="primary compact-button" :disabled="!exportSourceItems.length" @click="downloadExportFile">
+              下载文件
+            </button>
+          </div>
+        </div>
+        <textarea
+          class="config-editor routing-code-textarea"
+          :value="exportContent"
+          rows="14"
+          readonly
+          spellcheck="false"
+        />
       </section>
     </div>
 
@@ -629,7 +852,7 @@ onMounted(() => {
             </select>
           </label>
           <div class="routing-toolbar-actions">
-            <button class="secondary compact-button" :disabled="previewLoading || !previewYaml" @click="copyPreviewYaml">
+            <button class="secondary compact-button" :disabled="previewLoading || !previewYaml" @click="copyTextContent(previewYaml, ' YAML')">
               复制 YAML
             </button>
           </div>
@@ -651,8 +874,18 @@ onMounted(() => {
 
 <style scoped>
 .routing-page {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
   gap: 16px;
+  overflow: hidden;
+  padding-right: 0;
+}
+
+.routing-toolbar,
+.routing-conflict-card {
+  flex: none;
 }
 
 .routing-toolbar {
@@ -770,11 +1003,16 @@ onMounted(() => {
 }
 
 .routing-table-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   padding: 0;
   overflow: hidden;
 }
 
 .routing-table-header {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -804,27 +1042,38 @@ onMounted(() => {
 }
 
 .routing-table-wrap {
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  overflow-x: auto;
+  overflow: auto;
   scrollbar-width: thin;
   scrollbar-color: rgba(96, 165, 250, 0.45) var(--panel-bg-soft);
 }
 
-.routing-table-wrap::-webkit-scrollbar {
+.routing-table-wrap::-webkit-scrollbar,
+.routing-code-textarea::-webkit-scrollbar {
+  width: 8px;
   height: 8px;
 }
 
-.routing-table-wrap::-webkit-scrollbar-track {
+.routing-table-wrap::-webkit-scrollbar-track,
+.routing-code-textarea::-webkit-scrollbar-track {
   background: var(--panel-bg-soft);
 }
 
-.routing-table-wrap::-webkit-scrollbar-thumb {
+.routing-table-wrap::-webkit-scrollbar-thumb,
+.routing-code-textarea::-webkit-scrollbar-thumb {
   background: rgba(96, 165, 250, 0.42);
   border-radius: 999px;
 }
 
-.routing-table-wrap::-webkit-scrollbar-thumb:hover {
+.routing-table-wrap::-webkit-scrollbar-thumb:hover,
+.routing-code-textarea::-webkit-scrollbar-thumb:hover {
   background: rgba(96, 165, 250, 0.65);
+}
+
+.routing-table-wrap::-webkit-scrollbar-corner {
+  background: var(--panel-bg-soft);
 }
 
 .routing-table {
@@ -835,8 +1084,11 @@ onMounted(() => {
 }
 
 .routing-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   padding: 11px 14px;
-  background: rgba(15, 23, 42, 0.72);
+  background: #111b2e;
   border-bottom: 1px solid var(--panel-border-strong);
   font-size: 12px;
   font-weight: 600;
@@ -1067,6 +1319,53 @@ onMounted(() => {
   color: var(--text-strong);
 }
 
+.routing-mode-tabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-top: 16px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel-bg-soft);
+}
+
+.routing-mode-tab {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.routing-mode-tab.active {
+  background: var(--accent-soft);
+  color: #bfdbfe;
+  border: 1px solid var(--accent-border);
+}
+
+.routing-json-import {
+  margin-top: 16px;
+  display: grid;
+  gap: 12px;
+}
+
+.routing-json-import-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.routing-file-trigger {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
 .routing-modal-footer {
   display: flex;
   align-items: center;
@@ -1101,6 +1400,22 @@ onMounted(() => {
   line-height: 1.6;
   scrollbar-width: thin;
   scrollbar-color: rgba(96, 165, 250, 0.45) var(--panel-bg-soft);
+}
+
+@media (max-width: 1024px) {
+  .routing-page {
+    height: auto;
+    overflow: visible;
+  }
+
+  .routing-table-card {
+    overflow: visible;
+  }
+
+  .routing-table-wrap {
+    overflow-x: auto;
+    overflow-y: visible;
+  }
 }
 
 @media (max-width: 720px) {

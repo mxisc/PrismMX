@@ -697,17 +697,35 @@ export async function createRoutingRule(payload: {
   })
 }
 
-export async function batchCreateRoutingRules(payload: {
+export type RoutingRuleBatchItem = {
   scope: string
   username?: string
   tier: string
   match_type: string
-  patterns: string
+  pattern: string
   action: string
   priority: number
   enabled: boolean
   note?: string
-}): Promise<{ total: number; created: number; updated: number }> {
+}
+
+export async function batchCreateRoutingRules(
+  payload:
+    | {
+        scope: string
+        username?: string
+        tier: string
+        match_type: string
+        patterns: string
+        action: string
+        priority: number
+        enabled: boolean
+        note?: string
+      }
+    | {
+        items: RoutingRuleBatchItem[]
+      },
+): Promise<{ total: number; created: number; updated: number }> {
   return request<{ total: number; created: number; updated: number }>('/routing-rules/batch', {
     method: 'POST',
     body: JSON.stringify(payload),

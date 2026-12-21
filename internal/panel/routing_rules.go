@@ -769,33 +769,50 @@ func (s *routingRulesService) batchCreateRules(ctx context.Context, payload map[
 	if s == nil || s.db == nil {
 		return nil, errors.New("数据库不可用")
 	}
-	rawLines := strings.Split(toString(payload["patterns"]), "\n")
-	if len(rawLines) == 0 {
-		return nil, errors.New("请输入至少一条匹配内容")
-	}
 
-	inputs := make([]routingRuleInput, 0, len(rawLines))
-	for _, line := range rawLines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+	var inputs []routingRuleInput
+	if rawItems, ok := payload["items"].([]any); ok && len(rawItems) > 0 {
+		inputs = make([]routingRuleInput, 0, len(rawItems))
+		for idx, rawItem := range rawItems {
+			itemMap, isMap := rawItem.(map[string]any)
+			if !isMap {
+				return nil, fmt.Errorf("第 %d 条规则格式无效", idx+1)
+			}
+			input, err := normalizeRoutingRuleInput(itemMap)
+			if err != nil {
+				return nil, fmt.Errorf("第 %d 条规则无效：%w", idx+1, err)
+			}
+			inputs = append(inputs, input)
 		}
-		itemPayload := map[string]any{
-			"scope":      payload["scope"],
-			"username":   payload["username"],
-			"tier":       payload["tier"],
-			"match_type": payload["match_type"],
-			"pattern":    trimmed,
-			"action":     payload["action"],
-			"priority":   payload["priority"],
-			"enabled":    payload["enabled"],
-			"note":       payload["note"],
+	} else {
+		rawLines := strings.Split(toString(payload["patterns"]), "\n")
+		if len(rawLines) == 0 {
+			return nil, errors.New("请输入至少一条匹配内容")
 		}
-		input, err := normalizeRoutingRuleInput(itemPayload)
-		if err != nil {
-			return nil, fmt.Errorf("规则「%s」无效：%w", trimmed, err)
+
+		inputs = make([]routingRuleInput, 0, len(rawLines))
+		for _, line := range rawLines {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			itemPayload := map[string]any{
+				"scope":      payload["scope"],
+				"username":   payload["username"],
+				"tier":       payload["tier"],
+				"match_type": payload["match_type"],
+				"pattern":    trimmed,
+				"action":     payload["action"],
+				"priority":   payload["priority"],
+				"enabled":    payload["enabled"],
+				"note":       payload["note"],
+			}
+			input, err := normalizeRoutingRuleInput(itemPayload)
+			if err != nil {
+				return nil, fmt.Errorf("规则「%s」无效：%w", trimmed, err)
+			}
+			inputs = append(inputs, input)
 		}
-		inputs = append(inputs, input)
 	}
 	if len(inputs) == 0 {
 		return nil, errors.New("请输入至少一条有效匹配内容")
