@@ -335,16 +335,10 @@ func (a *App) handleMockMode(writer http.ResponseWriter, request *http.Request) 
 }
 
 func (a *App) handleSubscription(writer http.ResponseWriter, request *http.Request) {
-	tail := parseTrailingValue(request.URL.Path, "/subscription/")
-	if tail == "" {
-		http.NotFound(writer, request)
-		return
-	}
 	token := strings.TrimSpace(request.URL.Query().Get("token"))
-	if strings.HasSuffix(tail, "/rules") {
-		publicID := strings.TrimSuffix(tail, "/rules")
-		publicID = strings.Trim(publicID, "/")
-		if publicID == "" || strings.Contains(publicID, "/") {
+	if strings.HasSuffix(request.URL.Path, "/rules") {
+		publicID := parseTrailingValue(strings.TrimSuffix(request.URL.Path, "/rules"), "/subscription/")
+		if publicID == "" {
 			http.NotFound(writer, request)
 			return
 		}
@@ -374,14 +368,15 @@ func (a *App) handleSubscription(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 
-	if strings.Contains(tail, "/") {
+	publicID := parseTrailingValue(request.URL.Path, "/subscription/")
+	if publicID == "" {
 		http.NotFound(writer, request)
 		return
 	}
 	format := detectSubscriptionFormat(request)
 	content, updateHours, err := a.hysteria.renderUserSubscriptionWithOptions(
 		request.Context(),
-		tail,
+		publicID,
 		token,
 		format,
 		request.URL.Query().Get("rules"),
