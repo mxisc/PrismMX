@@ -749,6 +749,31 @@ export async function updateRoutingRule(id: number, payload: {
   })
 }
 
+export async function syncRoutingRuleGroup(payload: {
+  ids?: number[]
+  scope: string
+  username?: string
+  tier: string
+  match_type: string
+  patterns: string[]
+  action: string
+  priority: number
+  enabled: boolean
+  note?: string
+}): Promise<{ total: number; created: number; updated: number }> {
+  return request<{ total: number; created: number; updated: number }>('/routing-rules/group', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function deleteRoutingRuleGroup(ids: number[]): Promise<{ deleted: number }> {
+  return request<{ deleted: number }>('/routing-rules/group/delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  })
+}
+
 export async function deleteRoutingRule(id: number): Promise<void> {
   await request<{ ok: boolean }>(`/routing-rules/${id}`, {
     method: 'DELETE',

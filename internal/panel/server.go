@@ -289,6 +289,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/routing-rules", a.handleRoutingRules)
 	mux.HandleFunc("POST /api/routing-rules", a.handleCreateRoutingRule)
 	mux.HandleFunc("POST /api/routing-rules/batch", a.handleBatchCreateRoutingRules)
+	mux.HandleFunc("PUT /api/routing-rules/group", a.handleSyncRoutingRuleGroup)
+	mux.HandleFunc("POST /api/routing-rules/group/delete", a.handleDeleteRoutingRuleGroup)
 	mux.HandleFunc("PUT /api/routing-rules/settings", a.handleUpdateRoutingRuleSettings)
 	mux.HandleFunc("GET /api/routing-rules/preview", a.handlePreviewRoutingRules)
 	mux.HandleFunc("PUT /api/routing-rules/{id}", a.handleUpdateRoutingRule)
@@ -1909,6 +1911,63 @@ func (a *App) handleUpdateRoutingRule(writer http.ResponseWriter, request *http.
 		"enabled":    item["enabled"],
 	})
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: map[string]any{"item": item}})
+}
+
+func (a *App) handleSyncRoutingRuleGroup(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "config.manage", writer) {
+		return
+	}
+	if a.routingRules == nil {
+		writeError(writer, http.StatusServiceUnavailable, "分流规则服务不可用")
+		return
+	}
+	payload, ok := decodeJSONMap(writer, request)
+	if !ok {
+		return
+	}
+	result, err := a.routingRules.syncRuleGroup(request.Context(), payload)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, httpSafeError(err, "分流规则保存失败"))
+		return
+	}
+	a.logAudit(request.Context(), user, request, "routing_rule.group_sync", "routing_rule", "", map[string]any{
+		"scope":      toString(payload["scope"]),
+		"username":   toString(payload["username"]),
+		"tier":       toString(payload["tier"]),
+		"match_type": toString(payload["match_type"]),
+		"action":     toString(payload["action"]),
+		"total":      result["total"],
+		"created":    result["created"],
+		"updated":    result["updated"],
+	})
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: result})
+}
+
+func (a *App) handleDeleteRoutingRuleGroup(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "config.manage", writer) {
+		return
+	}
+	if a.routingRules == nil {
+		writeError(writer, http.StatusServiceUnavailable, "分流规则服务不可用")
+		return
+	}
+	payload, ok := decodeJSONMap(writer, request)
+	if !ok {
+		return
+	}
+	ids := parseRoutingRuleIDs(payload["ids"])
+	deleted, err := a.routingRules.deleteRuleGroup(request.Context(), ids)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, httpSafeError(err, "分流规则删除失败"))
+		return
+	}
+	a.logAudit(request.Context(), user, request, "routing_rule.group_delete", "routing_rule", "", map[string]any{
+		"count":   len(ids),
+		"deleted": deleted,
+	})
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: map[string]any{"deleted": deleted}})
 }
 
 func (a *App) handleDeleteRoutingRule(writer http.ResponseWriter, request *http.Request) {

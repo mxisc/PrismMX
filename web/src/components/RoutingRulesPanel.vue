@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import {
   batchCreateRoutingRules,
-  createRoutingRule,
   deleteRoutingRule,
+  deleteRoutingRuleGroup,
   fetchRoutingRules,
   fetchRoutingRulesPreview,
-  updateRoutingRule,
+  syncRoutingRuleGroup,
   updateRoutingRuleSettings,
   type RoutingRuleBatchItem,
 } from '../services/hysteriaService'
@@ -20,6 +20,20 @@ import type {
   RoutingRuleTier,
 } from '../types'
 import ToggleSwitch from './ToggleSwitch.vue'
+
+interface RoutingRuleGroup {
+  key: string
+  scope: RoutingRuleScope
+  username: string
+  tier: RoutingRuleTier
+  match_type: RoutingRuleMatchType
+  action: RoutingRuleAction
+  priority: number
+  enabled: boolean
+  note: string
+  ids: number[]
+  items: RoutingRuleItem[]
+}
 
 const props = defineProps<{
   canManage: boolean
@@ -38,6 +52,7 @@ const scopeFilter = ref<'all' | 'global' | 'user'>('all')
 const usernameFilter = ref('')
 const actionFilter = ref<'all' | RoutingRuleAction>('all')
 const keywordFilter = ref('')
+const expandedGroups = reactive<Record<string, boolean>>({})
 
 const settings = ref<RoutingRuleSettings>({
   default_action: 'PROXY',
@@ -46,13 +61,15 @@ const settings = ref<RoutingRuleSettings>({
 })
 
 const showEditorModal = ref(false)
-const editingId = ref<number | null>(null)
+const editingGroupIds = ref<number[]>([])
+const editorPatterns = ref<string[]>([])
+const patternDraft = ref('')
+const tagInputRef = ref<HTMLInputElement | null>(null)
 const editorForm = ref({
   scope: 'global' as RoutingRuleScope,
   username: '',
   tier: 'normal' as RoutingRuleTier,
   match_type: 'DOMAIN-SUFFIX' as RoutingRuleMatchType,
-  pattern: '',
   action: 'DIRECT' as RoutingRuleAction,
   priority: 100,
   enabled: true,
@@ -97,6 +114,58 @@ const filteredItems = computed(() => {
     }
     return true
   })
+})
+
+const groupedItems = computed<RoutingRuleGroup[]>(() => {
+  const kw = keywordFilter.value.trim().toLowerCase()
+  const groups: RoutingRuleGroup[] = []
+  const byKey = new Map<string, RoutingRuleGroup>()
+
+  for (const item of filteredItems.value) {
+    const key = [
+      item.scope,
+      item.scope === 'user' ? item.username : '',
+      item.scope === 'user' ? 'normal' : item.tier,
+      item.match_type,
+      item.action,
+      item.priority,
+      item.enabled ? '1' : '0',
+      item.note || '',
+    ].join('|')
+
+    let group = byKey.get(key)
+    if (!group) {
+      group = {
+        key,
+        scope: item.scope,
+        username: item.scope === 'user' ? item.username : '',
+        tier: item.scope === 'user' ? 'normal' : item.tier,
+        match_type: item.match_type,
+        action: item.action,
+        priority: item.priority,
+        enabled: item.enabled,
+        note: item.note || '',
+        ids: [],
+        items: [],
+      }
+      byKey.set(key, group)
+      groups.push(group)
+    }
+    group.ids.push(item.id)
+    group.items.push(item)
+  }
+
+  if (kw) {
+    for (const group of groups) {
+      group.items.sort((a, b) => {
+        const aHit = a.pattern.toLowerCase().includes(kw) ? 0 : 1
+        const bHit = b.pattern.toLowerCase().includes(kw) ? 0 : 1
+        return aHit - bHit
+      })
+    }
+  }
+
+  return groups
 })
 
 const isFiltered = computed(() => {
@@ -150,6 +219,83 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : '操作失败'
 }
 
+function visibleGroupItems(group: RoutingRuleGroup): RoutingRuleItem[] {
+  if (expandedGroups[group.key] || group.items.length <= 2) {
+    return group.items
+  }
+  return group.items.slice(0, 2)
+}
+
+function hiddenGroupTooltip(group: RoutingRuleGroup): string {
+  return group.items
+    .slice(2)
+    .map((item) => item.pattern)
+    .join('\n')
+}
+
+function toggleGroupExpanded(key: string) {
+  expandedGroups[key] = !expandedGroups[key]
+}
+
+function addPatternsFromRaw(raw: string) {
+  const tokens = raw
+    .split(/[\s,，\r\n]+/)
+    .map((t) => t.trim())
+    .filter((t) => t && !t.startsWith('#'))
+  if (!tokens.length) return
+
+  const existing = new Set(editorPatterns.value.map((p) => p.toLowerCase()))
+  for (const token of tokens) {
+    const key = token.toLowerCase()
+    if (existing.has(key)) continue
+    existing.add(key)
+    editorPatterns.value.push(token)
+  }
+}
+
+function commitPatternDraft() {
+  if (!patternDraft.value.trim()) {
+    patternDraft.value = ''
+    return
+  }
+  addPatternsFromRaw(patternDraft.value)
+  patternDraft.value = ''
+}
+
+function removeEditorPattern(index: number) {
+  editorPatterns.value.splice(index, 1)
+}
+
+function handleTagKeydown(event: KeyboardEvent) {
+  if (event.key === 'Enter' || event.key === ',' || event.key === '，' || event.key === ' ') {
+    event.preventDefault()
+    commitPatternDraft()
+    return
+  }
+  if (event.key === 'Tab' && patternDraft.value.trim()) {
+    commitPatternDraft()
+    return
+  }
+  if (event.key === 'Backspace' && !patternDraft.value && editorPatterns.value.length) {
+    editorPatterns.value.pop()
+  }
+}
+
+function handleTagPaste(event: ClipboardEvent) {
+  const text = event.clipboardData?.getData('text')
+  if (!text) return
+  if (/[\s,，\r\n]/.test(text)) {
+    event.preventDefault()
+    const combined = patternDraft.value ? `${patternDraft.value} ${text}` : text
+    addPatternsFromRaw(combined)
+    patternDraft.value = ''
+  }
+}
+
+function focusTagInput() {
+  tagInputRef.value?.focus()
+}
+
 async function loadRules() {
   loading.value = true
   try {
@@ -184,13 +330,14 @@ async function handleSaveSettings() {
 }
 
 function openCreateModal() {
-  editingId.value = null
+  editingGroupIds.value = []
+  editorPatterns.value = []
+  patternDraft.value = ''
   editorForm.value = {
     scope: scopeFilter.value === 'user' ? 'user' : 'global',
     username: scopeFilter.value === 'user' ? usernameFilter.value || usernames.value[0] || '' : '',
     tier: 'normal',
     match_type: 'DOMAIN-SUFFIX',
-    pattern: '',
     action: 'DIRECT',
     priority: 100,
     enabled: true,
@@ -199,39 +346,48 @@ function openCreateModal() {
   showEditorModal.value = true
 }
 
-function openEditModal(item: RoutingRuleItem) {
-  editingId.value = item.id
+function openEditGroupModal(group: RoutingRuleGroup) {
+  editingGroupIds.value = [...group.ids]
+  editorPatterns.value = group.items.map((item) => item.pattern)
+  patternDraft.value = ''
   editorForm.value = {
-    scope: item.scope,
-    username: item.username,
-    tier: item.tier,
-    match_type: item.match_type,
-    pattern: item.pattern,
-    action: item.action,
-    priority: item.priority,
-    enabled: item.enabled,
-    note: item.note,
+    scope: group.scope,
+    username: group.username,
+    tier: group.tier,
+    match_type: group.match_type,
+    action: group.action,
+    priority: group.priority,
+    enabled: group.enabled,
+    note: group.note,
   }
   showEditorModal.value = true
 }
 
 async function handleSaveRule() {
   if (!props.canManage || saving.value) return
+  commitPatternDraft()
+  if (!editorPatterns.value.length) {
+    emit('notify', '请输入至少一条匹配内容', 'error')
+    focusTagInput()
+    return
+  }
+
   saving.value = true
   try {
-    const payload = {
-      ...editorForm.value,
-      tier: editorForm.value.scope === 'user' ? 'normal' : editorForm.value.tier,
+    const res = await syncRoutingRuleGroup({
+      ids: editingGroupIds.value,
+      scope: editorForm.value.scope,
       username: editorForm.value.scope === 'user' ? editorForm.value.username : '',
-    }
-    if (editingId.value === null) {
-      await createRoutingRule(payload)
-      emit('notify', '规则已保存并生效', 'success')
-    } else {
-      await updateRoutingRule(editingId.value, payload)
-      emit('notify', '规则已更新并生效', 'success')
-    }
+      tier: editorForm.value.scope === 'user' ? 'normal' : editorForm.value.tier,
+      match_type: editorForm.value.match_type,
+      patterns: editorPatterns.value,
+      action: editorForm.value.action,
+      priority: editorForm.value.priority,
+      enabled: editorForm.value.enabled,
+      note: editorForm.value.note,
+    })
     showEditorModal.value = false
+    emit('notify', `已保存并生效（共 ${res.total} 条）`, 'success')
     await loadRules()
   } catch (error) {
     emit('notify', errorMessage(error), 'error')
@@ -240,22 +396,23 @@ async function handleSaveRule() {
   }
 }
 
-async function handleToggleEnabled(item: RoutingRuleItem, nextValue: boolean) {
+async function handleToggleGroupEnabled(group: RoutingRuleGroup, nextValue: boolean) {
   if (!props.canManage || saving.value) return
   saving.value = true
   try {
-    await updateRoutingRule(item.id, {
-      scope: item.scope,
-      username: item.username,
-      tier: item.tier,
-      match_type: item.match_type,
-      pattern: item.pattern,
-      action: item.action,
-      priority: item.priority,
+    await syncRoutingRuleGroup({
+      ids: group.ids,
+      scope: group.scope,
+      username: group.username,
+      tier: group.tier,
+      match_type: group.match_type,
+      patterns: group.items.map((item) => item.pattern),
+      action: group.action,
+      priority: group.priority,
       enabled: nextValue,
-      note: item.note,
+      note: group.note,
     })
-    emit('notify', nextValue ? '规则已启用并生效' : '规则已停用并生效', 'success')
+    emit('notify', nextValue ? `已启用 ${group.items.length} 条规则并生效` : `已停用 ${group.items.length} 条规则并生效`, 'success')
     await loadRules()
   } catch (error) {
     emit('notify', errorMessage(error), 'error')
@@ -264,13 +421,32 @@ async function handleToggleEnabled(item: RoutingRuleItem, nextValue: boolean) {
   }
 }
 
-async function handleDeleteRule(item: RoutingRuleItem) {
+async function handleDeleteSingleItem(item: RoutingRuleItem, groupSize: number) {
   if (!props.canManage || saving.value) return
-  if (!window.confirm(`确认删除规则 ${item.match_type}:${item.pattern}？`)) return
+  if (groupSize <= 1 && !window.confirm(`确认删除规则 ${item.match_type}:${item.pattern}？`)) return
   saving.value = true
   try {
     await deleteRoutingRule(item.id)
-    emit('notify', '规则已删除并生效', 'success')
+    emit('notify', `已移除 ${item.pattern} 并生效`, 'success')
+    await loadRules()
+  } catch (error) {
+    emit('notify', errorMessage(error), 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function handleDeleteGroup(group: RoutingRuleGroup) {
+  if (!props.canManage || saving.value) return
+  const label =
+    group.items.length > 1
+      ? `整组 ${group.items.length} 条 ${group.match_type} 规则`
+      : `规则 ${group.match_type}:${group.items[0]?.pattern ?? ''}`
+  if (!window.confirm(`确认删除${label}？`)) return
+  saving.value = true
+  try {
+    await deleteRoutingRuleGroup(group.ids)
+    emit('notify', `已删除 ${group.ids.length} 条规则并生效`, 'success')
     await loadRules()
   } catch (error) {
     emit('notify', errorMessage(error), 'error')
@@ -524,11 +700,11 @@ onMounted(() => {
       <div class="routing-table-header">
         <h3>分流规则</h3>
         <span class="routing-count-badge">
-          {{ isFiltered ? `${filteredItems.length} / ${items.length} 条` : `共 ${items.length} 条` }}
+          {{ groupedItems.length }} 组 · {{ isFiltered ? `${filteredItems.length} / ${items.length} 条` : `共 ${items.length} 条` }}
         </span>
       </div>
       <div v-if="loading" class="empty-card"><p>加载中…</p></div>
-      <div v-else-if="!filteredItems.length" class="empty-card"><p>暂无匹配的分流规则</p></div>
+      <div v-else-if="!groupedItems.length" class="empty-card"><p>暂无匹配的分流规则</p></div>
       <div v-else class="routing-table-wrap">
         <table class="routing-table">
           <thead>
@@ -545,54 +721,85 @@ onMounted(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in filteredItems" :key="item.id" :class="{ 'is-disabled': !item.enabled }">
+            <tr v-for="group in groupedItems" :key="group.key" :class="{ 'is-disabled': !group.enabled }">
               <td class="col-scope">
-                <span class="routing-scope-badge" :class="item.scope === 'global' ? 'is-global' : 'is-user'">
-                  {{ item.scope === 'global' ? '全局' : item.username }}
+                <span class="routing-scope-badge" :class="group.scope === 'global' ? 'is-global' : 'is-user'">
+                  {{ group.scope === 'global' ? '全局' : group.username }}
                 </span>
               </td>
               <td class="col-tier">
                 <span
                   class="routing-pill"
-                  :class="item.scope === 'user' ? 'is-user-tier' : item.tier === 'force' ? 'is-warning' : 'is-neutral'"
+                  :class="group.scope === 'user' ? 'is-user-tier' : group.tier === 'force' ? 'is-warning' : 'is-neutral'"
                 >
-                  {{ item.scope === 'user' ? '用户覆盖' : item.tier === 'force' ? '强制' : '推荐' }}
+                  {{ group.scope === 'user' ? '用户覆盖' : group.tier === 'force' ? '强制' : '推荐' }}
                 </span>
               </td>
               <td class="col-type">
-                <code class="routing-type-code">{{ item.match_type }}</code>
+                <code class="routing-type-code">{{ group.match_type }}</code>
               </td>
               <td class="col-pattern">
-                <code class="routing-pattern-code" :title="item.pattern">{{ item.pattern }}</code>
+                <div class="routing-pattern-chips" :class="{ 'is-expanded': expandedGroups[group.key] }">
+                  <span v-for="item in visibleGroupItems(group)" :key="item.id" class="routing-pattern-chip" :title="item.pattern">
+                    <span class="routing-chip-text">{{ item.pattern }}</span>
+                    <button
+                      v-if="canManage"
+                      type="button"
+                      class="routing-chip-remove"
+                      :disabled="saving"
+                      :aria-label="`移除 ${item.pattern}`"
+                      @click.stop="handleDeleteSingleItem(item, group.items.length)"
+                    >
+                      ×
+                    </button>
+                  </span>
+                  <button
+                    v-if="group.items.length > 2 && !expandedGroups[group.key]"
+                    type="button"
+                    class="routing-chip-more"
+                    :title="hiddenGroupTooltip(group)"
+                    @click="toggleGroupExpanded(group.key)"
+                  >
+                    +{{ group.items.length - 2 }}
+                  </button>
+                  <button
+                    v-else-if="group.items.length > 2 && expandedGroups[group.key]"
+                    type="button"
+                    class="routing-chip-more"
+                    @click="toggleGroupExpanded(group.key)"
+                  >
+                    收起
+                  </button>
+                </div>
               </td>
               <td class="col-action">
                 <span
                   class="routing-pill"
-                  :class="item.action === 'PROXY' ? 'is-accent' : item.action === 'REJECT' ? 'is-danger' : 'is-success'"
+                  :class="group.action === 'PROXY' ? 'is-accent' : group.action === 'REJECT' ? 'is-danger' : 'is-success'"
                 >
-                  {{ actionLabel(item.action) }}
+                  {{ actionLabel(group.action) }}
                 </span>
               </td>
               <td class="col-priority">
-                <span class="routing-priority-num">{{ item.priority }}</span>
+                <span class="routing-priority-num">{{ group.priority }}</span>
               </td>
               <td class="col-status">
                 <div class="routing-status-cell">
                   <ToggleSwitch
-                    :model-value="item.enabled"
+                    :model-value="group.enabled"
                     label="启用规则"
                     :disabled="!canManage || saving"
-                    @update:model-value="(val) => handleToggleEnabled(item, val)"
+                    @update:model-value="(val) => handleToggleGroupEnabled(group, val)"
                   />
                 </div>
               </td>
               <td class="col-note">
-                <span class="routing-note-text" :title="item.note || ''">{{ item.note || '—' }}</span>
+                <span class="routing-note-text" :title="group.note || ''">{{ group.note || '—' }}</span>
               </td>
               <td v-if="canManage" class="col-ops">
                 <div class="routing-row-actions">
-                  <button class="secondary compact-button" @click="openEditModal(item)">编辑</button>
-                  <button class="secondary compact-button danger-button" @click="handleDeleteRule(item)">删除</button>
+                  <button class="secondary compact-button" @click="openEditGroupModal(group)">编辑</button>
+                  <button class="secondary compact-button danger-button" @click="handleDeleteGroup(group)">删除</button>
                 </div>
               </td>
             </tr>
@@ -604,7 +811,7 @@ onMounted(() => {
     <div v-if="showEditorModal" class="modal-overlay" @click.self="showEditorModal = false">
       <section class="modal-card routing-modal-card">
         <div class="section-head routing-modal-head">
-          <h3>{{ editingId === null ? '新增分流规则' : '编辑分流规则' }}</h3>
+          <h3>{{ editingGroupIds.length ? '编辑分流规则' : '新增分流规则' }}</h3>
           <button class="secondary compact-button" @click="showEditorModal = false">关闭</button>
         </div>
         <div class="form-grid two-up-grid modal-form-grid">
@@ -647,10 +854,45 @@ onMounted(() => {
               <option value="REJECT">拦截</option>
             </select>
           </label>
-          <label class="form-field wide-field">
-            <span>匹配内容</span>
-            <input v-model="editorForm.pattern" type="text" placeholder="example.com 或 1.2.3.0/24" />
-          </label>
+          <div class="form-field wide-field">
+            <div class="routing-tag-label-row">
+              <span class="routing-tag-title">
+                匹配内容
+                <span v-if="editorPatterns.length" class="routing-tag-count">{{ editorPatterns.length }} 项</span>
+              </span>
+              <button
+                v-if="editorPatterns.length"
+                type="button"
+                class="routing-tag-clear"
+                @click="editorPatterns = []"
+              >
+                清空
+              </button>
+            </div>
+            <div class="routing-tag-box" @click="focusTagInput">
+              <span v-for="(pattern, index) in editorPatterns" :key="`${pattern}-${index}`" class="routing-tag-chip">
+                <span class="routing-tag-chip-text">{{ pattern }}</span>
+                <button
+                  type="button"
+                  class="routing-chip-remove"
+                  :aria-label="`移除 ${pattern}`"
+                  @click.stop="removeEditorPattern(index)"
+                >
+                  ×
+                </button>
+              </span>
+              <input
+                ref="tagInputRef"
+                v-model="patternDraft"
+                type="text"
+                class="routing-tag-input"
+                :placeholder="editorPatterns.length ? '继续输入，回车或逗号添加' : '输入域名或 CIDR，回车 / 逗号 / 粘贴批量添加'"
+                @keydown="handleTagKeydown"
+                @paste="handleTagPaste"
+                @blur="commitPatternDraft"
+              />
+            </div>
+          </div>
           <label class="form-field">
             <span>优先级</span>
             <input v-model.number="editorForm.priority" type="number" min="1" max="9999" />
@@ -1051,23 +1293,27 @@ onMounted(() => {
 }
 
 .routing-table-wrap::-webkit-scrollbar,
+.routing-tag-box::-webkit-scrollbar,
 .routing-code-textarea::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
 .routing-table-wrap::-webkit-scrollbar-track,
+.routing-tag-box::-webkit-scrollbar-track,
 .routing-code-textarea::-webkit-scrollbar-track {
   background: var(--panel-bg-soft);
 }
 
 .routing-table-wrap::-webkit-scrollbar-thumb,
+.routing-tag-box::-webkit-scrollbar-thumb,
 .routing-code-textarea::-webkit-scrollbar-thumb {
   background: rgba(96, 165, 250, 0.42);
   border-radius: 999px;
 }
 
 .routing-table-wrap::-webkit-scrollbar-thumb:hover,
+.routing-tag-box::-webkit-scrollbar-thumb:hover,
 .routing-code-textarea::-webkit-scrollbar-thumb:hover {
   background: rgba(96, 165, 250, 0.65);
 }
@@ -1078,7 +1324,7 @@ onMounted(() => {
 
 .routing-table {
   width: 100%;
-  min-width: 920px;
+  min-width: 960px;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -1098,7 +1344,7 @@ onMounted(() => {
 }
 
 .routing-table tbody td {
-  padding: 11px 14px;
+  padding: 10px 14px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.09);
   font-size: 13px;
   color: var(--text-main);
@@ -1122,32 +1368,33 @@ onMounted(() => {
 }
 
 .col-scope {
-  width: 96px;
+  width: 90px;
 }
 
 .col-tier {
-  width: 96px;
+  width: 90px;
 }
 
 .col-type {
-  width: 148px;
+  width: 142px;
 }
 
 .col-pattern {
-  width: 28%;
+  width: 34%;
+  min-width: 260px;
 }
 
 .col-action {
-  width: 84px;
+  width: 78px;
 }
 
 .col-priority {
-  width: 72px;
+  width: 68px;
   text-align: center !important;
 }
 
 .col-status {
-  width: 72px;
+  width: 68px;
   text-align: center !important;
 }
 
@@ -1156,7 +1403,7 @@ onMounted(() => {
 }
 
 .col-ops {
-  width: 132px;
+  width: 128px;
   text-align: right !important;
 }
 
@@ -1234,15 +1481,82 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.routing-pattern-code {
-  display: block;
+.routing-pattern-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.routing-pattern-chips.is-expanded {
+  flex-wrap: wrap;
+}
+
+.routing-pattern-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 190px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.78);
+  color: var(--text-strong);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.routing-pattern-chips.is-expanded .routing-pattern-chip {
+  max-width: 100%;
+}
+
+.routing-chip-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-strong);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.routing-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
   font-size: 13px;
+  line-height: 1;
+  flex: none;
+}
+
+.routing-chip-remove:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.22);
+  color: #fca5a5;
+}
+
+.routing-chip-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: #93c5fd;
+  font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+}
+
+.routing-chip-more:hover {
+  background: rgba(79, 140, 255, 0.26);
 }
 
 .routing-priority-num {
@@ -1296,7 +1610,7 @@ onMounted(() => {
 }
 
 .routing-modal-card {
-  width: min(600px, 100%);
+  width: min(640px, 100%);
 }
 
 .routing-modal-batch {
@@ -1317,6 +1631,108 @@ onMounted(() => {
   font-size: 17px;
   font-weight: 600;
   color: var(--text-strong);
+}
+
+.routing-tag-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.routing-tag-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.routing-tag-count {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: #93c5fd;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.routing-tag-clear {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.routing-tag-clear:hover {
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-main);
+}
+
+.routing-tag-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 46px;
+  max-height: 156px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 14px;
+  background: rgba(8, 17, 32, 0.85);
+  cursor: text;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(96, 165, 250, 0.45) var(--panel-bg-soft);
+}
+
+.routing-tag-box:focus-within {
+  border-color: rgba(96, 165, 250, 0.5);
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
+}
+
+.routing-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(30, 41, 59, 0.82);
+  color: var(--text-strong);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.routing-tag-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.routing-tag-input {
+  flex: 1 1 160px;
+  min-width: 140px;
+  min-height: 28px !important;
+  height: 28px;
+  padding: 0 4px !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text-main);
+  font-size: 13px;
+}
+
+.routing-tag-input:focus {
+  outline: none;
+  box-shadow: none !important;
 }
 
 .routing-mode-tabs {

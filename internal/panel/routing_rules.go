@@ -891,6 +891,200 @@ func (s *routingRulesService) updateRule(ctx context.Context, id int64, payload 
 	return s.getRuleMap(ctx, id)
 }
 
+func parseRoutingRuleIDs(raw any) []int64 {
+	slice, ok := raw.([]any)
+	if !ok || len(slice) == 0 {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(slice))
+	ids := make([]int64, 0, len(slice))
+	for _, item := range slice {
+		id := int64Value(item)
+		if id < 1 {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func parseRoutingRulePatterns(raw any) []string {
+	var rawTokens []string
+	switch v := raw.(type) {
+	case []any:
+		for _, item := range v {
+			s := toString(item)
+			for _, part := range strings.FieldsFunc(s, func(r rune) bool {
+				return r == '\n' || r == '\r' || r == ',' || r == '，' || r == ' ' || r == '\t'
+			}) {
+				rawTokens = append(rawTokens, part)
+			}
+		}
+	case []string:
+		for _, s := range v {
+			for _, part := range strings.FieldsFunc(s, func(r rune) bool {
+				return r == '\n' || r == '\r' || r == ',' || r == '，' || r == ' ' || r == '\t'
+			}) {
+				rawTokens = append(rawTokens, part)
+			}
+		}
+	default:
+		text := toString(raw)
+		for _, line := range strings.Split(text, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			for _, part := range strings.FieldsFunc(trimmed, func(r rune) bool {
+				return r == ',' || r == '，' || r == ' ' || r == '\t'
+			}) {
+				rawTokens = append(rawTokens, part)
+			}
+		}
+	}
+
+	out := make([]string, 0, len(rawTokens))
+	for _, token := range rawTokens {
+		trimmed := strings.TrimSpace(token)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func (s *routingRulesService) syncRuleGroup(ctx context.Context, payload map[string]any) (map[string]any, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("数据库不可用")
+	}
+
+	patterns := parseRoutingRulePatterns(payload["patterns"])
+	if len(patterns) == 0 {
+		if single := strings.TrimSpace(toString(payload["pattern"])); single != "" {
+			patterns = []string{single}
+		}
+	}
+	if len(patterns) == 0 {
+		return nil, errors.New("请输入至少一条匹配内容")
+	}
+
+	type dedupKey struct {
+		scope     string
+		username  string
+		matchType string
+		pattern   string
+	}
+	seen := make(map[dedupKey]struct{}, len(patterns))
+	inputs := make([]routingRuleInput, 0, len(patterns))
+	for _, p := range patterns {
+		itemPayload := map[string]any{
+			"scope":      payload["scope"],
+			"username":   payload["username"],
+			"tier":       payload["tier"],
+			"match_type": payload["match_type"],
+			"pattern":    p,
+			"action":     payload["action"],
+			"priority":   payload["priority"],
+			"enabled":    payload["enabled"],
+			"note":       payload["note"],
+		}
+		input, err := normalizeRoutingRuleInput(itemPayload)
+		if err != nil {
+			return nil, fmt.Errorf("规则「%s」无效：%w", p, err)
+		}
+		key := dedupKey{
+			scope:     input.Scope,
+			username:  input.Username,
+			matchType: input.MatchType,
+			pattern:   input.Pattern,
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		inputs = append(inputs, input)
+	}
+
+	ids := parseRoutingRuleIDs(payload["ids"])
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if len(ids) > 0 {
+		placeholders := strings.Repeat("?,", len(ids))
+		placeholders = strings.TrimSuffix(placeholders, ",")
+		args := make([]any, len(ids))
+		for i, id := range ids {
+			args[i] = id
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM routing_rules WHERE id IN ("+placeholders+")", args...); err != nil {
+			return nil, err
+		}
+	}
+
+	created := 0
+	updated := 0
+	for _, input := range inputs {
+		res, execErr := tx.ExecContext(ctx, `
+			INSERT INTO routing_rules (scope, username, tier, match_type, pattern, action, priority, enabled, note)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON DUPLICATE KEY UPDATE
+				tier = VALUES(tier),
+				action = VALUES(action),
+				priority = VALUES(priority),
+				enabled = VALUES(enabled),
+				note = VALUES(note),
+				updated_at = CURRENT_TIMESTAMP`,
+			input.Scope, input.Username, input.Tier, input.MatchType, input.Pattern, input.Action, input.Priority, input.Enabled, input.Note,
+		)
+		if execErr != nil {
+			return nil, execErr
+		}
+		affected, _ := res.RowsAffected()
+		if affected == 1 {
+			created++
+		} else if affected == 2 {
+			updated++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"total":   len(inputs),
+		"created": created,
+		"updated": updated,
+	}, nil
+}
+
+func (s *routingRulesService) deleteRuleGroup(ctx context.Context, ids []int64) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, errors.New("数据库不可用")
+	}
+	if len(ids) == 0 {
+		return 0, errors.New("请选择要删除的规则")
+	}
+	placeholders := strings.Repeat("?,", len(ids))
+	placeholders = strings.TrimSuffix(placeholders, ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	res, err := s.db.ExecContext(ctx, "DELETE FROM routing_rules WHERE id IN ("+placeholders+")", args...)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
+}
+
 func (s *routingRulesService) deleteRule(ctx context.Context, id int64) error {
 	if s == nil || s.db == nil {
 		return errors.New("数据库不可用")
