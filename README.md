@@ -2,7 +2,7 @@
 
 **多协议代理节点、轻量 Agent 运维与分层分流规则一体化 Web 控制面板**
 
-`Go 1.23+` · `Vue 3 + TypeScript` · `MySQL / MariaDB` · `Hysteria2 / VLESS REALITY` · `MIT License`
+`Go 1.23+` · `Vue 3 + TypeScript` · `MySQL / MariaDB` · `Hysteria2 / VLESS REALITY` · `AGPL-3.0 License`
 
 [核心特性](#核心特性) · [界面预览](#界面预览) · [生产部署](#生产部署) · [Agent 构建](#agent-构建) · [开发指南](#开发指南) · [安全与更新](#安全与更新)
 
@@ -168,4 +168,4 @@ VITE_API_TARGET=http://127.0.0.1:18080 npm run dev
 
 ## 许可证
 
-本项目采用 [MIT](LICENSE) 许可证。
+本项目采用 [GNU AGPL v3.0](LICENSE) 许可证。
