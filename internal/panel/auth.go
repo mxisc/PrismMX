@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	loginChallengeCookie = "mxinhy_login_challenge"
+	loginChallengeCookie = "prismmx_login_challenge"
 	sessionTTL           = 12 * time.Hour
 	loginChallengeTTL    = 120 * time.Second
 )

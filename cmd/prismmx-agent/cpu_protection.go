@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"mxinhy/internal/cpuprotection"
+	"prismmx/internal/cpuprotection"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -239,7 +239,7 @@ func (a *agent) startCPUProtection() error {
 		return e
 	}
 	units := a.serviceUnits()
-	path := "/run/mxinhy-agent/cpu-protection.json"
+	path := "/run/prismmx-agent/cpu-protection.json"
 	state := cpuGuardState{Service: units[0], Services: units, Baselines: map[string]float64{}}
 	b, e := os.ReadFile(path)
 	saved := e == nil

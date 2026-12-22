@@ -20,7 +20,7 @@ func sendSMTPTestMail(cfg Config) error {
 	if strings.TrimSpace(cfg.SMTPHost) == "" || strings.TrimSpace(cfg.SMTPFromEmail) == "" || strings.TrimSpace(cfg.SMTPNotifyEmail) == "" {
 		return errors.New("请先完整填写 SMTP 服务器、发件邮箱和接收邮箱")
 	}
-	return sendSMTPMail(cfg, cfg.SMTPNotifyEmail, "Hysteria2 Panel 通知测试", "这是一封 SMTP 通知测试邮件。\n如果你收到此邮件，说明通知配置已生效。")
+	return sendSMTPMail(cfg, cfg.SMTPNotifyEmail, "PrismMX 通知测试", "这是一封 SMTP 通知测试邮件。\n如果你收到此邮件，说明通知配置已生效。")
 }
 
 func sendSMTPMail(cfg Config, to string, subject string, body string) error {
@@ -98,7 +98,7 @@ func sendSMTPMail(cfg Config, to string, subject string, body string) error {
 		return err
 	}
 
-	fromName := defaultString(strings.TrimSpace(cfg.SMTPFromName), "Hysteria2 Panel")
+	fromName := defaultString(strings.TrimSpace(cfg.SMTPFromName), "PrismMX")
 	headers := []string{
 		"From: " + encodedSMTPHeader(fromName) + " <" + cfg.SMTPFromEmail + ">",
 		"To: <" + to + ">",

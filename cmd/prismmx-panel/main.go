@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"mxinhy/internal/panel"
+	"prismmx/internal/panel"
 )
 
 func main() {
@@ -37,7 +37,7 @@ func main() {
 	args := flag.Args()
 	if len(args) > 0 {
 		if args[0] != "run-job" || len(args) != 3 {
-			logger.Fatalf("usage: mxinhy-panel [-config %s] [-port 18080] run-job <install|uninstall> <job-id>", panel.DefaultConfigPath)
+			logger.Fatalf("usage: prismmx-panel [-config %s] [-port 18080] run-job <install|uninstall> <job-id>", panel.DefaultConfigPath)
 		}
 		if err := panel.RunJob(config, logger, args[1], args[2]); err != nil {
 			logger.Fatalf("run job: %v", err)
@@ -72,19 +72,19 @@ func main() {
 func setupPanelLogger() (*panel.PanelLogger, func()) {
 	logPath := panel.PanelLogPath()
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
-		logger := panel.NewPanelLogger(os.Stdout, "[mxinhy-panel] ", panel.LogFlags(), panel.DefaultLogLevel())
+		logger := panel.NewPanelLogger(os.Stdout, "[prismmx-panel] ", panel.LogFlags(), panel.DefaultLogLevel())
 		logger.Errorf("create log directory failed: %v", err)
 		return logger, func() {}
 	}
 	file, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		logger := panel.NewPanelLogger(os.Stdout, "[mxinhy-panel] ", panel.LogFlags(), panel.DefaultLogLevel())
+		logger := panel.NewPanelLogger(os.Stdout, "[prismmx-panel] ", panel.LogFlags(), panel.DefaultLogLevel())
 		logger.Errorf("open log file failed: %v", err)
 		return logger, func() {}
 	}
 	os.Stdout = file
 	os.Stderr = file
-	return panel.NewPanelLogger(file, "[mxinhy-panel] ", panel.LogFlags(), panel.DefaultLogLevel()), func() {
+	return panel.NewPanelLogger(file, "[prismmx-panel] ", panel.LogFlags(), panel.DefaultLogLevel()), func() {
 		_ = file.Close()
 	}
 }

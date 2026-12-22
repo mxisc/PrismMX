@@ -77,4 +77,4 @@ git push origin "${TAG_NAME}"
 
 echo ""
 echo "推送完成！版本标签 ${TAG_NAME} 触发一次发布流水线。"
-echo "查看进度: https://github.com/mxisc/Hysteria2MX/actions"
+echo "查看进度: https://github.com/mxisc/PrismMX/actions"

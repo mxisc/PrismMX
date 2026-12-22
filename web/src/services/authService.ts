@@ -1,7 +1,7 @@
 import CryptoJS from 'crypto-js'
 import type { AdminRole, AuthSession, Permission } from '../types'
 
-const SESSION_KEY = 'hy2-console-session'
+const SESSION_KEY = 'prismmx-console-session'
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000
 const API_BASE = '/api'
 

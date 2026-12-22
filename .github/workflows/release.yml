@@ -28,22 +28,22 @@ jobs:
           npm run build
           mkdir -p build/panel artifacts/agent
           APP_VERSION="$(node -p "require('./package.json').version")"
-          go build -tags release_embed -ldflags "-X mxinhy/internal/panel.buildVersion=${APP_VERSION}" -o build/panel/mxinhy-panel ./cmd/mxinhy-panel
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o artifacts/agent/mxinhy-agent-linux-amd64 ./cmd/mxinhy-agent
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o artifacts/agent/mxinhy-agent-linux-arm64 ./cmd/mxinhy-agent
+          go build -tags release_embed -ldflags "-X prismmx/internal/panel.buildVersion=${APP_VERSION}" -o build/panel/prismmx-panel ./cmd/prismmx-panel
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o artifacts/agent/prismmx-agent-linux-amd64 ./cmd/prismmx-agent
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o artifacts/agent/prismmx-agent-linux-arm64 ./cmd/prismmx-agent
           mkdir -p build/release-root/build/panel build/release-root/config build/release-root/database/migrations
-          cp build/panel/mxinhy-panel build/release-root/build/panel/
+          cp build/panel/prismmx-panel build/release-root/build/panel/
           cp -R artifacts build/release-root/
           cp config/panel.env.example build/release-root/config/
           cp database/schema.sql build/release-root/database/
           cp database/migrations/*.sql build/release-root/database/migrations/
           cp -R deploy public build/release-root/
           cp package.json build/release-root/
-          tar -czf hysteria2-plan.tar.gz -C build/release-root .
+          tar -czf prismmx-release.tar.gz -C build/release-root .
       - uses: actions/upload-artifact@v4
         with:
           name: runtime
-          path: hysteria2-plan.tar.gz
+          path: prismmx-release.tar.gz
   release:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
@@ -59,8 +59,8 @@ jobs:
           NOTES_PATH="docs/releases/${RELEASE_TAG}.md"
           test -s "$NOTES_PATH" || { echo "缺少当前版本的中文发布说明"; exit 1; }
           cat "$NOTES_PATH" > release-notes.md
-          printf '\nSHA-256：%s\n' "$(sha256sum hysteria2-plan.tar.gz | cut -d ' ' -f 1)" >> release-notes.md
-          gh release create "$RELEASE_TAG" hysteria2-plan.tar.gz --repo "$GITHUB_REPOSITORY" --verify-tag --title "Hysteria2MX ${RELEASE_TAG#v}" --notes-file release-notes.md
+          printf '\nSHA-256：%s\n' "$(sha256sum prismmx-release.tar.gz | cut -d ' ' -f 1)" >> release-notes.md
+          gh release create "$RELEASE_TAG" prismmx-release.tar.gz --repo "$GITHUB_REPOSITORY" --verify-tag --title "PrismMX ${RELEASE_TAG#v}" --notes-file release-notes.md
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
@@ -81,7 +81,7 @@ jobs:
           test -n "$DEPLOY_USER"
           test -n "$DEPLOY_PATH"
           bash scripts/ci/prepare_ssh.sh
-          bash scripts/ci/deploy_release.sh hysteria2-plan.tar.gz
+          bash scripts/ci/deploy_release.sh prismmx-release.tar.gz
         env:
           RELEASE_SHA: ${{ github.sha }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}

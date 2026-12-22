@@ -1,6 +1,6 @@
 import type { LoginBackgroundConfig } from '../types'
 
-export const CONSOLE_BACKGROUND_CACHE_KEY = 'mxinhy_console_background_url'
+export const CONSOLE_BACKGROUND_CACHE_KEY = 'prismmx_console_background_url'
 
 export const DEFAULT_LOGIN_BACKGROUND_CONFIG: LoginBackgroundConfig = {
   customUrl: '',

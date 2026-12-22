@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"mxinhy/internal/nodemonitor"
+	"prismmx/internal/nodemonitor"
 	"net/http"
 	"strconv"
 	"strings"

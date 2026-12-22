@@ -1,5 +1,5 @@
 [Unit]
-Description=mxinhy go panel
+Description=PrismMX Go Panel
 After=network-online.target
 Wants=network-online.target
 

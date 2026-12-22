@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PACKAGE_PATH="${1:-hysteria2-plan.tar.gz}"
+PACKAGE_PATH="${1:-prismmx-release.tar.gz}"
 
 test -f "$PACKAGE_PATH" || {
   echo "部署包不存在: $PACKAGE_PATH"
@@ -10,7 +10,7 @@ test -f "$PACKAGE_PATH" || {
 
 DEPLOY_PORT="${DEPLOY_PORT:-22}"
 DEPLOY_KEEP_RELEASES="${DEPLOY_KEEP_RELEASES:-5}"
-PANEL_SERVICE_NAME="${PANEL_SERVICE_NAME:-mxinhy-panel}"
+PANEL_SERVICE_NAME="${PANEL_SERVICE_NAME:-prismmx-panel}"
 PACKAGE_NAME="package-${RELEASE_SHA}.tar.gz"
 REMOTE_PACKAGE="/tmp/${PACKAGE_NAME}"
 REMOTE_RELEASE_DIR="${DEPLOY_PATH}/releases/${RELEASE_SHA}"
@@ -50,8 +50,8 @@ rm -rf "${REMOTE_RELEASE_DIR}/storage"
 ln -sfn "${REMOTE_SHARED_DIR}/storage" "${REMOTE_RELEASE_DIR}/storage"
 
 PANEL_ENV_PATH="${REMOTE_SHARED_DIR}/config/panel.env"
-PANEL_BINARY_PATH="${REMOTE_RELEASE_DIR}/build/panel/mxinhy-panel"
-PANEL_SERVICE_TEMPLATE="${REMOTE_RELEASE_DIR}/deploy/systemd/mxinhy-panel.service"
+PANEL_BINARY_PATH="${REMOTE_RELEASE_DIR}/build/panel/prismmx-panel"
+PANEL_SERVICE_TEMPLATE="${REMOTE_RELEASE_DIR}/deploy/systemd/prismmx-panel.service"
 
 if [ ! -f "${PANEL_ENV_PATH}" ] && [ -f "${REMOTE_RELEASE_DIR}/config/panel.env.example" ]; then
   cp "${REMOTE_RELEASE_DIR}/config/panel.env.example" "${PANEL_ENV_PATH}"

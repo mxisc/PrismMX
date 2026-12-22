@@ -10,7 +10,7 @@ func RunJob(config Config, logger *PanelLogger, action string, jobID string) err
 	action = strings.TrimSpace(action)
 	jobID = strings.TrimSpace(jobID)
 	if action == "" || jobID == "" {
-		return errors.New("用法: mxinhy-panel -config <panel.env> run-job <action> <job-id>")
+		return errors.New("用法: prismmx-panel -config <panel.env> run-job <action> <job-id>")
 	}
 
 	db, err := OpenDB(config)

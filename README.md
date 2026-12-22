@@ -1,6 +1,6 @@
-﻿# Hysteria2MX
+﻿# PrismMX
 
-Hysteria2MX 是一个面向 Hysteria2 的 Web 控制面板，用于集中管理多节点服务、用户账号、流量统计和订阅分发。项目采用 Go 后端、Vue 3 前端和 MySQL 存储，适合自建 Hysteria2 节点的个人或小团队使用。
+PrismMX 是一个面向多协议代理节点与分流规则的 Web 控制面板，用于集中管理多节点服务（Hysteria2 / VLESS + REALITY）、用户账号、流量统计、规则下发与订阅分发。项目采用 Go 后端、Vue 3 前端和 MySQL 存储，适合自建多协议节点的个人或小团队使用。
 
 ## 功能特性
 
@@ -23,7 +23,7 @@ Hysteria2MX 是一个面向 Hysteria2 的 Web 控制面板，用于集中管理�
 
 ## 部署形态
 
-Hysteria2MX 支持两种运行形态：
+PrismMX 支持两种运行形态：
 
 - 生产部署：构建前端静态资源和 Go 面板二进制，由 Go 面板提供 Web 页面与 API，再通过 Nginx 或 Caddy 暴露公网入口
 - 开发部署：Go 后端和 Vite 前端分开运行，前端开发服务器通过代理访问后端 API
@@ -40,13 +40,13 @@ npm run build
 构建 Go 面板：
 
 ```bash
-go build -o build/panel/mxinhy-panel ./cmd/mxinhy-panel
+go build -o build/panel/prismmx-panel ./cmd/prismmx-panel
 ```
 
 启动生产服务：
 
 ```bash
-./build/panel/mxinhy-panel
+./build/panel/prismmx-panel
 ```
 
 默认监听地址为 `127.0.0.1:18080`。首次启动时可以不准备 `config/panel.env`，打开面板页面后按安装向导填写 MySQL 信息和管理员账号，系统会自动初始化数据库并写入运行配置。
@@ -54,7 +54,7 @@ go build -o build/panel/mxinhy-panel ./cmd/mxinhy-panel
 如需临时指定端口：
 
 ```bash
-./build/panel/mxinhy-panel -port 18081
+./build/panel/prismmx-panel -port 18081
 ```
 
 生产环境建议使用 Nginx 或 Caddy 将公网 HTTPS 入口反向代理到面板监听地址，例如 `127.0.0.1:18080`。
@@ -78,7 +78,7 @@ ENCRYPTION_KEY=change-this-to-a-random-secret
 LOGIN_AES_SEED=change-this-to-a-random-seed
 
 DB_HOST=127.0.0.1
-DB_NAME=hy2_panel
+DB_NAME=prismmx
 DB_USER=root
 DB_PASSWORD=change-me
 ```
@@ -91,8 +91,8 @@ https://panel.example.com/api
 
 项目提供 systemd 模板：
 
-- `deploy/systemd/mxinhy-panel.service`
-- `deploy/systemd/mxinhy-agent.service`
+- `deploy/systemd/prismmx-panel.service`
+- `deploy/systemd/prismmx-agent.service`
 
 模板中的占位符需要替换为实际安装路径后再使用。
 
@@ -103,7 +103,7 @@ https://panel.example.com/api
 后端默认开发端口可使用 `8080`，与 Vite 代理配置保持一致：
 
 ```bash
-go run ./cmd/mxinhy-panel -port 8080
+go run ./cmd/prismmx-panel -port 8080
 ```
 
 前端开发服务器：
@@ -132,8 +132,8 @@ go test ./...
 构建 Linux Agent：
 
 ```bash
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o artifacts/agent/mxinhy-agent-linux-amd64 ./cmd/mxinhy-agent
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o artifacts/agent/mxinhy-agent-linux-arm64 ./cmd/mxinhy-agent
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o artifacts/agent/prismmx-agent-linux-amd64 ./cmd/prismmx-agent
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o artifacts/agent/prismmx-agent-linux-arm64 ./cmd/prismmx-agent
 ```
 
 首次安装节点仍需要可用的 SSH 连接。面板会通过 SSH 完成初始安装、配置写入和 Agent 下发；后续常规操作优先通过 Agent 执行。
@@ -166,7 +166,7 @@ storage/                运行时数据目录
 
 ## 发布
 
-推送 `v*` 标签后，GitHub Actions 构建并发布 `hysteria2-plan.tar.gz` 到 GitHub Releases。在线更新读取正式 Release，只接受包含此运行包的版本。
+推送 `v*` 标签后，GitHub Actions 构建并发布 `prismmx-release.tar.gz` 到 GitHub Releases。在线更新读取正式 Release，只接受包含此运行包的版本。
 
 生产自动部署需配置 `production` 环境的 `SSH_PRIVATE_KEY`、`DEPLOY_KNOWN_HOSTS`，以及 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_PATH`、`DEPLOY_PORT` 变量；设置 `DEPLOY_ENABLED=true` 后在标签构建完成时部署，也可手动运行工作流并选择部署。
 

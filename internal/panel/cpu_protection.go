@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"mxinhy/internal/cpuprotection"
+	"prismmx/internal/cpuprotection"
 	"net/http"
 	"strconv"
 	"time"

@@ -254,9 +254,9 @@ function createEmptyNodeForm(): HysteriaNodePayload {
     agent_report_interval_seconds: 10,
     agent_task_poll_interval_seconds: 1,
     watchdog_interval_seconds: 30,
-    agent_install_path: '/usr/local/bin/mxinhy-agent',
-    agent_config_path: '/etc/mxinhy-agent.json',
-    agent_service_name: 'mxinhy-agent',
+    agent_install_path: '/usr/local/bin/prismmx-agent',
+    agent_config_path: '/etc/prismmx-agent.json',
+    agent_service_name: 'prismmx-agent',
   }
 }
 
@@ -353,7 +353,7 @@ function createEmptySetupForm(): SetupEditorForm {
   return {
     host: '127.0.0.1',
     port: 3306,
-    database: 'hy2_panel',
+    database: 'prismmx',
     username: 'root',
     password: '',
     charset: 'utf8mb4',
@@ -563,7 +563,7 @@ function ensureSectionAccess() {
   }
 }
 
-const SECTION_STORAGE_KEY = 'mxinhy_current_section'
+const SECTION_STORAGE_KEY = 'prismmx_current_section'
 
 function parseSectionId(raw: string | null | undefined): SectionId | null {
   const normalized = (raw ?? '').trim()
@@ -725,7 +725,7 @@ const passwordVisibility = ref<Record<string, boolean>>({
 })
 const setupForm = ref<SetupEditorForm>(createEmptySetupForm())
 const systemSettingsForm = ref<SystemSettings>({
-  site_title: 'Hysteria2 Panel',
+  site_title: 'PrismMX',
   public_api_base_url: '',
   site_icon_url: '',
   login_background_url: '',
@@ -754,7 +754,7 @@ const notificationSettingsForm = ref<NotificationSettings>({
   smtp_password: '',
   smtp_password_configured: false,
   smtp_from_email: '',
-  smtp_from_name: 'Hysteria2 Panel',
+  smtp_from_name: 'PrismMX',
   node_alert_enabled: true,
   node_alert_timeout_seconds: 120,
   smtp_notify_email: '',
@@ -887,7 +887,8 @@ const nodeOverviewDetail = computed(() => {
 })
 const activeUserRatio = computed(() => `${panel.value.metrics.activeUserCount}/${panel.value.metrics.userCount}`)
 const onlineUserRatio = computed(() => `${onlineClientTotal.value}/${panel.value.metrics.userCount}`)
-const appearanceSiteTitle = computed(() => systemSettingsForm.value.site_title.trim() || 'Hysteria2 Panel')
+const appliedSiteTitle = ref('PrismMX')
+const appearanceSiteTitle = computed(() => systemSettingsForm.value.site_title.trim() || 'PrismMX')
 const appearanceApiBaseUrl = computed(() => systemSettingsForm.value.public_api_base_url.trim() || '未设置')
 const appearanceMockSummary = computed(() => {
   if (!systemSettingsForm.value.mock_panel_enabled) return '已关闭'
@@ -1035,8 +1036,9 @@ function applySiteIcon(url: string) {
 }
 
 function applySiteTitle(title: string) {
+  const nextTitle = title.trim() || 'PrismMX'
+  appliedSiteTitle.value = nextTitle
   if (typeof document === 'undefined') return
-  const nextTitle = title.trim() || 'Hysteria2 Panel'
   document.title = nextTitle
 }
 
@@ -1815,7 +1817,7 @@ async function bootstrap() {
   } else {
     loginBackgroundConfig.value = DEFAULT_LOGIN_BACKGROUND_CONFIG
     backgroundForm.value = { ...DEFAULT_LOGIN_BACKGROUND_CONFIG }
-    applySiteTitle('Hysteria2 Panel')
+    applySiteTitle('PrismMX')
   }
 
   if (sessionRes.status === 'fulfilled') {
@@ -2924,7 +2926,7 @@ async function handleSendTestNotification() {
     <section class="auth-card auth-login-card login-card">
       <div class="auth-header login-header">
         <span class="auth-mark" aria-hidden="true"></span>
-        <p class="eyebrow">Hysteria2 Console</p>
+        <p class="eyebrow">{{ appliedSiteTitle }}</p>
         <h1>登录</h1>
         <p v-if="insecureRemoteLogin" class="auth-note login-note">
           当前页面不是 HTTPS，登录请求已被禁用。请先在宝塔/Nginx 中为站点启用 SSL。
@@ -3008,7 +3010,7 @@ async function handleSendTestNotification() {
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="sidebar-brand-card">
-          <p class="sidebar-brand-text">Hysteria2 Web Console</p>
+          <p class="sidebar-brand-text">{{ appliedSiteTitle }}</p>
         </div>
 
         <div class="sidebar-version-row">
@@ -3665,7 +3667,7 @@ async function handleSendTestNotification() {
                 </label>
                 <label class="config-field">
                   <span class="meta-label">发件名称</span>
-                  <input v-model="notificationSettingsForm.smtp_from_name" class="background-select" type="text" placeholder="Hysteria2 Panel" />
+                  <input v-model="notificationSettingsForm.smtp_from_name" class="background-select" type="text" placeholder="PrismMX" />
                 </label>
                 <label class="config-field">
                   <span class="meta-label">接收邮箱</span>
@@ -3730,7 +3732,7 @@ async function handleSendTestNotification() {
                       v-model="systemSettingsForm.site_title"
                       class="background-select"
                       type="text"
-                      placeholder="Hysteria2 Panel"
+                      placeholder="PrismMX"
                     />
                   </label>
                   <label class="config-field">
@@ -4342,15 +4344,15 @@ async function handleSendTestNotification() {
             <template v-if="nodeForm.manage_mode === 'agent'">
               <label class="form-field wide-field">
                 <span>Agent 二进制路径</span>
-                <input v-model="nodeForm.agent_install_path" type="text" placeholder="/usr/local/bin/mxinhy-agent" />
+                <input v-model="nodeForm.agent_install_path" type="text" placeholder="/usr/local/bin/prismmx-agent" />
               </label>
               <label class="form-field wide-field">
                 <span>Agent 配置路径</span>
-                <input v-model="nodeForm.agent_config_path" type="text" placeholder="/etc/mxinhy-agent.json" />
+                <input v-model="nodeForm.agent_config_path" type="text" placeholder="/etc/prismmx-agent.json" />
               </label>
               <label class="form-field">
                 <span>Agent 服务名</span>
-                <input v-model="nodeForm.agent_service_name" type="text" placeholder="mxinhy-agent" />
+                <input v-model="nodeForm.agent_service_name" type="text" placeholder="prismmx-agent" />
               </label>
             </template>
           </div>

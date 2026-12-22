@@ -10,7 +10,8 @@ import (
 	"strings"
 )
 
-const udpBufferSysctlPath = "/etc/sysctl.d/99-mxinhy-udp-buffer.conf"
+const udpBufferSysctlPath = "/etc/sysctl.d/99-prismmx-udp-buffer.conf"
+const legacyUDPBufferSysctlPath = "/etc/sysctl.d/99-mxinhy-udp-buffer.conf"
 
 type portHopConfig struct {
 	Enabled    bool   `json:"enabled"`
@@ -103,6 +104,7 @@ func (a *agent) applyUDPBuffer(mb int) error {
 func applyUDPBufferWith(mb int, sysctlPath string, run func(string) (string, error)) error {
 	normalized := normalizeAgentUDPBufferMB(mb)
 	if normalized == 0 {
+		_ = os.Remove(legacyUDPBufferSysctlPath)
 		if err := os.Remove(sysctlPath); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -112,10 +114,11 @@ func applyUDPBufferWith(mb int, sysctlPath string, run func(string) (string, err
 	if err := os.MkdirAll(filepath.Dir(sysctlPath), 0o755); err != nil {
 		return err
 	}
-	content := fmt.Sprintf("# Managed by mxinhy-agent\nnet.core.rmem_max=%d\nnet.core.wmem_max=%d\n", bytes, bytes)
+	content := fmt.Sprintf("# Managed by prismmx-agent\nnet.core.rmem_max=%d\nnet.core.wmem_max=%d\n", bytes, bytes)
 	if err := os.WriteFile(sysctlPath, []byte(content), 0o644); err != nil {
 		return err
 	}
+	_ = os.Remove(legacyUDPBufferSysctlPath)
 	_, err := run("sysctl -p " + shellQuote(sysctlPath))
 	return err
 }
@@ -148,8 +151,8 @@ func (a *agent) updateUDPBufferWith(nextMB int, apply func(int) error) error {
 
 func buildPortHopCleanupScript() string {
 	return strings.Join([]string{
-		"if command -v nft >/dev/null 2>&1; then nft delete table inet mxinhy_hop 2>/dev/null || true; fi",
-		"for tool in iptables ip6tables; do if command -v $tool >/dev/null 2>&1; then while $tool -t nat -D PREROUTING -j MXINHY_HOP 2>/dev/null; do :; done; $tool -t nat -F MXINHY_HOP 2>/dev/null || true; $tool -t nat -X MXINHY_HOP 2>/dev/null || true; fi; done",
+		"if command -v nft >/dev/null 2>&1; then nft delete table inet prismmx_hop 2>/dev/null || true; nft delete table inet mxinhy_hop 2>/dev/null || true; fi",
+		"for tool in iptables ip6tables; do if command -v $tool >/dev/null 2>&1; then for chain in PRISMMX_HOP MXINHY_HOP; do while $tool -t nat -D PREROUTING -j $chain 2>/dev/null; do :; done; $tool -t nat -F $chain 2>/dev/null || true; $tool -t nat -X $chain 2>/dev/null || true; done; fi; done",
 	}, "; ")
 }
 
@@ -164,11 +167,11 @@ func buildPortHopApplyScript(cfg portHopConfig) string {
 		return cleanup
 	}
 	nftBlock := fmt.Sprintf(
-		"printf 'table inet mxinhy_hop {\\n  chain prerouting {\\n    type nat hook prerouting priority dstnat; policy accept;\\n    udp dport %d-%d redirect to :%d\\n  }\\n}\\n' | nft -f -",
+		"printf 'table inet prismmx_hop {\\n  chain prerouting {\\n    type nat hook prerouting priority dstnat; policy accept;\\n    udp dport %d-%d redirect to :%d\\n  }\\n}\\n' | nft -f -",
 		start, end, normalized.ListenPort,
 	)
 	iptBlock := fmt.Sprintf(
-		"applied=0; for tool in iptables ip6tables; do if command -v $tool >/dev/null 2>&1; then if $tool -t nat -N MXINHY_HOP 2>/dev/null && $tool -t nat -A MXINHY_HOP -p udp --dport %d:%d -j REDIRECT --to-ports %d && $tool -t nat -A PREROUTING -j MXINHY_HOP; then applied=1; fi; fi; done; [ \"$applied\" -eq 1 ]",
+		"applied=0; for tool in iptables ip6tables; do if command -v $tool >/dev/null 2>&1; then if $tool -t nat -N PRISMMX_HOP 2>/dev/null && $tool -t nat -A PRISMMX_HOP -p udp --dport %d:%d -j REDIRECT --to-ports %d && $tool -t nat -A PREROUTING -j PRISMMX_HOP; then applied=1; fi; fi; done; [ \"$applied\" -eq 1 ]",
 		start, end, normalized.ListenPort,
 	)
 	return fmt.Sprintf("set -e; %s; if command -v nft >/dev/null 2>&1 && %s; then :; else %s; fi", cleanup, nftBlock, iptBlock)

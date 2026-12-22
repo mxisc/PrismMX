@@ -9,7 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"mxinhy/internal/cpuprotection"
+	"prismmx/internal/cpuprotection"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,7 +22,7 @@ const (
 	agentStatusOnline   = "online"
 	agentStatusOffline  = "offline"
 	agentStatusError    = "error"
-	currentAgentVersion = "0.1.14"
+	currentAgentVersion = "0.1.15"
 
 	taskStatusPending = "pending"
 	taskStatusRunning = "running"
@@ -359,10 +359,10 @@ func (s *agentService) buildBootstrapConfig(ctx context.Context, node nodeRecord
 		"traffic_stats_listen":       defaultString(node.TrafficStatsListen, "127.0.0.1:9999"),
 		"traffic_stats_secret":       trafficSecret,
 		"local_auth_listen":          "127.0.0.1:18081",
-		"local_auth_state_path":      "/var/lib/mxinhy-agent/local-auth.json",
-		"agent_install_path":         defaultString(node.AgentInstallPath, "/usr/local/bin/mxinhy-agent"),
-		"agent_config_path":          defaultString(node.AgentConfigPath, "/etc/mxinhy-agent.json"),
-		"agent_service_name":         defaultString(node.AgentServiceName, "mxinhy-agent"),
+		"local_auth_state_path":      "/var/lib/prismmx-agent/local-auth.json",
+		"agent_install_path":         defaultString(node.AgentInstallPath, "/usr/local/bin/prismmx-agent"),
+		"agent_config_path":          defaultString(node.AgentConfigPath, "/etc/prismmx-agent.json"),
+		"agent_service_name":         defaultString(node.AgentServiceName, "prismmx-agent"),
 	}, nil
 }
 

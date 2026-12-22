@@ -526,12 +526,12 @@ func buildClashRuleProviderSnippet(providers map[string]string, updateHours int)
 		key  string
 		name string
 	}{
-		{key: "force_direct", name: "mxinhy-force-direct"},
-		{key: "force_proxy", name: "mxinhy-force-proxy"},
-		{key: "force_reject", name: "mxinhy-force-reject"},
-		{key: "direct", name: "mxinhy-direct"},
-		{key: "proxy", name: "mxinhy-proxy"},
-		{key: "reject", name: "mxinhy-reject"},
+		{key: "force_direct", name: "prismmx-force-direct"},
+		{key: "force_proxy", name: "prismmx-force-proxy"},
+		{key: "force_reject", name: "prismmx-force-reject"},
+		{key: "direct", name: "prismmx-direct"},
+		{key: "proxy", name: "prismmx-proxy"},
+		{key: "reject", name: "prismmx-reject"},
 	}
 	for _, item := range order {
 		rawURL := strings.TrimSpace(providers[item.key])
@@ -547,13 +547,13 @@ func buildClashRuleProviderSnippet(providers map[string]string, updateHours int)
 		builder.WriteString(fmt.Sprintf("    interval: %d\n", intervalSeconds))
 	}
 	builder.WriteString("rules:\n")
-	builder.WriteString("  - RULE-SET,mxinhy-force-reject,REJECT\n")
-	builder.WriteString("  - RULE-SET,mxinhy-force-direct,DIRECT\n")
-	builder.WriteString("  - RULE-SET,mxinhy-force-proxy,PROXY\n")
+	builder.WriteString("  - RULE-SET,prismmx-force-reject,REJECT\n")
+	builder.WriteString("  - RULE-SET,prismmx-force-direct,DIRECT\n")
+	builder.WriteString("  - RULE-SET,prismmx-force-proxy,PROXY\n")
 	builder.WriteString("  # 此处可插入你的本地自定义规则\n")
-	builder.WriteString("  - RULE-SET,mxinhy-reject,REJECT\n")
-	builder.WriteString("  - RULE-SET,mxinhy-direct,DIRECT\n")
-	builder.WriteString("  - RULE-SET,mxinhy-proxy,PROXY\n")
+	builder.WriteString("  - RULE-SET,prismmx-reject,REJECT\n")
+	builder.WriteString("  - RULE-SET,prismmx-direct,DIRECT\n")
+	builder.WriteString("  - RULE-SET,prismmx-proxy,PROXY\n")
 	return builder.String()
 }
 

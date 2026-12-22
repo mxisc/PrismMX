@@ -17,9 +17,9 @@ import (
 	"time"
 )
 
-const githubUpstreamRepository = "mxisc/Hysteria2MX"
-const runtimePackageFileName = "hysteria2-plan.tar.gz"
-const defaultPanelServiceName = "mxinhy-panel"
+const githubUpstreamRepository = "mxisc/PrismMX"
+const runtimePackageFileName = "prismmx-release.tar.gz"
+const defaultPanelServiceName = "prismmx-panel"
 const defaultUpgradeKeepReleases = 5
 
 // Release builds inject the same package version used by the frontend.
@@ -48,7 +48,7 @@ func checkLatestVersion(rootDir string) (map[string]any, error) {
 	if err != nil {
 		return nil, errors.New("检查更新失败")
 	}
-	req.Header.Set("User-Agent", "mxinhy-version-check")
+	req.Header.Set("User-Agent", "prismmx-version-check")
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -114,7 +114,7 @@ func upgradeLatestVersion(rootDir string) (map[string]any, error) {
 		return nil, errors.New("创建备份失败")
 	}
 
-	tmpDir, err := os.MkdirTemp("", "mxinhy-upgrade-*")
+	tmpDir, err := os.MkdirTemp("", "prismmx-upgrade-*")
 	if err != nil {
 		return nil, errors.New("创建临时目录失败")
 	}
@@ -122,7 +122,7 @@ func upgradeLatestVersion(rootDir string) (map[string]any, error) {
 	archivePath := filepath.Join(tmpDir, runtimePackageFileName)
 	extractDir := filepath.Join(tmpDir, "extracted")
 	tag := "v" + latest
-	if err := downloadToFile(runtimePackageURL(tag), archivePath, "mxinhy-upgrade"); err != nil {
+	if err := downloadToFile(runtimePackageURL(tag), archivePath, "prismmx-upgrade"); err != nil {
 		return nil, errors.New("下载更新包失败")
 	}
 	if err := untarGz(archivePath, extractDir); err != nil {
@@ -230,13 +230,13 @@ func resolveRuntimePackageRoot(extractDir string) (string, error) {
 }
 
 func isRuntimePackageRoot(path string) bool {
-	if info, err := os.Stat(filepath.Join(path, "build", "panel", "mxinhy-panel")); err != nil || info.IsDir() {
+	if info, err := os.Stat(filepath.Join(path, "build", "panel", "prismmx-panel")); err != nil || info.IsDir() {
 		return false
 	}
 	if info, err := os.Stat(filepath.Join(path, "config", "panel.env.example")); err != nil || info.IsDir() {
 		return false
 	}
-	if info, err := os.Stat(filepath.Join(path, "deploy", "systemd", "mxinhy-panel.service")); err != nil || info.IsDir() {
+	if info, err := os.Stat(filepath.Join(path, "deploy", "systemd", "prismmx-panel.service")); err != nil || info.IsDir() {
 		return false
 	}
 	return true
@@ -287,8 +287,8 @@ func upgradeReleaseInstall(layout installLayout, sourceDir string, version strin
 			}
 		}
 	}
-	templatePath := filepath.Join(releaseDir, "deploy", "systemd", "mxinhy-panel.service")
-	binaryPath := filepath.Join(releaseDir, "build", "panel", "mxinhy-panel")
+	templatePath := filepath.Join(releaseDir, "deploy", "systemd", "prismmx-panel.service")
+	binaryPath := filepath.Join(releaseDir, "build", "panel", "prismmx-panel")
 	if err := rewritePanelServiceUnit(templatePath, layout.panelServiceName, binaryPath, layout.panelEnvPath, releaseDir); err != nil {
 		return err
 	}

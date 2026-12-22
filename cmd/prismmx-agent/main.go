@@ -14,7 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"mxinhy/internal/nodemonitor"
+	"prismmx/internal/nodemonitor"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,11 +28,11 @@ import (
 	"time"
 )
 
-const agentVersion = "0.1.14"
-const logDir = "/var/log/mxinhy-agent"
+const agentVersion = "0.1.15"
+const logDir = "/var/log/prismmx-agent"
 const agentLogPath = logDir + "/agent.log"
 const hysteriaLogPath = logDir + "/hysteria.log"
-const hysteriaLogrotatePath = "/etc/logrotate.d/mxinhy-agent"
+const hysteriaLogrotatePath = "/etc/logrotate.d/prismmx-agent"
 const agentGzipMinBytes = 512
 const defaultReportIntervalSeconds = 10
 const taskLongPollWaitSeconds = 20
@@ -43,7 +43,7 @@ const logSourceService = "service"
 const logSourceXray = "xray"
 const heartbeatFailureGraceMultiplier = 3
 const defaultLocalAuthListen = "127.0.0.1:18081"
-const defaultLocalAuthStatePath = "/var/lib/mxinhy-agent/local-auth.json"
+const defaultLocalAuthStatePath = "/var/lib/prismmx-agent/local-auth.json"
 
 var errNodeDeleted = errors.New("node deleted by panel")
 
@@ -261,7 +261,7 @@ type commandResult struct {
 }
 
 func main() {
-	configPath := flag.String("config", "/etc/mxinhy-agent.json", "agent config path")
+	configPath := flag.String("config", "/etc/prismmx-agent.json", "agent config path")
 	flag.Parse()
 
 	cfg, err := loadConfig(*configPath)
@@ -272,6 +272,7 @@ func main() {
 		fatal(err)
 	}
 	writeLog("info", "agent starting: version=%s", agentVersion)
+	maybeMigrateLegacyAgentService(*configPath)
 
 	a := &agent{
 		cfg: cfg,
@@ -302,8 +303,147 @@ func main() {
 }
 
 func fatal(err error) {
-	writeLog("error", "mxinhy-agent: %v", err)
+	writeLog("error", "prismmx-agent: %v", err)
 	os.Exit(1)
+}
+
+func maybeMigrateLegacyAgentService(configPath string) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	if strings.TrimSpace(configPath) != "/etc/mxinhy-agent.json" {
+		return
+	}
+	execPath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	resolvedExec := execPath
+	if eval, err := filepath.EvalSymlinks(execPath); err == nil {
+		resolvedExec = eval
+	}
+	if resolvedExec != "/usr/local/bin/mxinhy-agent" && execPath != "/usr/local/bin/mxinhy-agent" {
+		return
+	}
+	if _, err := exec.LookPath("systemd-run"); err != nil {
+		writeLog("warn", "legacy agent auto-migration skipped: systemd-run not found")
+		return
+	}
+
+	const (
+		newBinPath     = "/usr/local/bin/prismmx-agent"
+		newConfigPath  = "/etc/prismmx-agent.json"
+		newUnitPath    = "/etc/systemd/system/prismmx-agent.service"
+		oldStatePath   = "/var/lib/mxinhy-agent/local-auth.json"
+		newStatePath   = "/var/lib/prismmx-agent/local-auth.json"
+		legacyLogDir   = "/var/log/mxinhy-agent"
+	)
+
+	binData, err := os.ReadFile(resolvedExec)
+	if err != nil || len(binData) == 0 {
+		writeLog("warn", "legacy agent auto-migration skipped: read binary failed: %v", err)
+		return
+	}
+	if err := writeFileAtomic(newBinPath, binData, 0o755); err != nil {
+		writeLog("warn", "legacy agent auto-migration skipped: write binary failed: %v", err)
+		return
+	}
+
+	rawCfg, err := os.ReadFile(configPath)
+	if err != nil {
+		writeLog("warn", "legacy agent auto-migration skipped: read config failed: %v", err)
+		return
+	}
+	var cfgMap map[string]any
+	if err := json.Unmarshal(rawCfg, &cfgMap); err != nil {
+		writeLog("warn", "legacy agent auto-migration skipped: parse config failed: %v", err)
+		return
+	}
+	cfgMap["agent_service_name"] = "prismmx-agent"
+	cfgMap["agent_install_path"] = newBinPath
+	cfgMap["agent_config_path"] = newConfigPath
+	if curState, _ := cfgMap["local_auth_state_path"].(string); strings.TrimSpace(curState) == "" || strings.TrimSpace(curState) == oldStatePath {
+		cfgMap["local_auth_state_path"] = newStatePath
+	}
+	updatedCfg, err := json.MarshalIndent(cfgMap, "", "  ")
+	if err != nil {
+		writeLog("warn", "legacy agent auto-migration skipped: marshal config failed: %v", err)
+		return
+	}
+	if err := writeFileAtomic(newConfigPath, updatedCfg, 0o600); err != nil {
+		writeLog("warn", "legacy agent auto-migration skipped: write config failed: %v", err)
+		return
+	}
+
+	if _, err := os.Stat(newStatePath); os.IsNotExist(err) {
+		if stateData, readErr := os.ReadFile(oldStatePath); readErr == nil && len(stateData) > 0 {
+			if mkErr := os.MkdirAll(filepath.Dir(newStatePath), 0o700); mkErr == nil {
+				_ = writeFileAtomic(newStatePath, stateData, 0o600)
+			}
+		}
+	}
+
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		writeLog("warn", "legacy agent auto-migration skipped: create log dir failed: %v", err)
+		return
+	}
+
+	unitContent := "[Unit]\n" +
+		"Description=PrismMX Node Agent\n" +
+		"After=network-online.target\n" +
+		"Wants=network-online.target\n\n" +
+		"[Service]\n" +
+		"Type=simple\n" +
+		"ExecStart=/bin/sh -c 'exec " + newBinPath + " -config " + newConfigPath + " >>" + agentLogPath + " 2>&1'\n" +
+		"Restart=always\n" +
+		"RestartSec=2\n" +
+		"User=root\n" +
+		"WorkingDirectory=/\n" +
+		"LogsDirectory=prismmx-agent\n\n" +
+		"[Install]\n" +
+		"WantedBy=multi-user.target\n"
+	if err := writeFileAtomic(newUnitPath, []byte(unitContent), 0o644); err != nil {
+		writeLog("warn", "legacy agent auto-migration skipped: write unit failed: %v", err)
+		return
+	}
+
+	for _, target := range []string{newBinPath, newConfigPath, newUnitPath} {
+		info, statErr := os.Stat(target)
+		if statErr != nil || info.Size() == 0 {
+			writeLog("warn", "legacy agent auto-migration skipped: target invalid: %s", target)
+			return
+		}
+	}
+
+	_ = os.MkdirAll(legacyLogDir, 0o755)
+	migrateScript := "sleep 1; systemctl daemon-reload; " +
+		"systemctl disable --now mxinhy-agent 2>/dev/null || true; " +
+		"if systemctl enable --now prismmx-agent && systemctl is-active --quiet prismmx-agent; then " +
+		"rm -f /etc/systemd/system/mxinhy-agent.service /usr/local/bin/mxinhy-agent /etc/mxinhy-agent.json; " +
+		"systemctl daemon-reload; " +
+		"else systemctl enable --now mxinhy-agent 2>/dev/null || true; fi"
+	cmd := exec.Command("systemd-run", "--unit=prismmx-agent-migrate", "--no-block", "/bin/sh", "-c", migrateScript)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		writeLog("warn", "legacy agent auto-migration launch failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		return
+	}
+	writeLog("info", "legacy agent auto-migration scheduled via prismmx-agent-migrate.service")
+	time.Sleep(10 * time.Second)
+}
+
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmpPath := path + ".migrate.tmp"
+	if err := os.WriteFile(tmpPath, data, mode); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }
 
 func writeLog(level string, format string, args ...interface{}) {
@@ -349,7 +489,7 @@ func loadConfig(path string) (config, error) {
 		cfg.ConfigPath = "/etc/hysteria/config.yaml"
 	}
 	if cfg.AgentServiceName == "" {
-		cfg.AgentServiceName = "mxinhy-agent"
+		cfg.AgentServiceName = "prismmx-agent"
 	}
 	if cfg.LocalAuthListen == "" {
 		cfg.LocalAuthListen = defaultLocalAuthListen
@@ -602,7 +742,7 @@ func (a *agent) scheduleSelfUninstall(reason string) {
 	writeLog("warn", "self uninstall scheduled: %s", reason)
 
 	command := fmt.Sprintf(
-		`mkdir -p /var/log/mxinhy-agent; (sleep 1; %s; rm -f %s; rm -f %s; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true) >/var/log/mxinhy-agent/self-uninstall.log 2>&1 &`,
+		`mkdir -p /var/log/prismmx-agent; (sleep 1; %s; rm -f %s; rm -f %s; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true; systemctl stop %s 2>/dev/null || true; systemctl disable %s 2>/dev/null || true; rm -f %s; rm -rf %s; rm -f %s; rm -f %s; systemctl daemon-reload 2>/dev/null || true) >/var/log/prismmx-agent/self-uninstall.log 2>&1 &`,
 		buildPortHopCleanupScript(),
 		shellQuote(udpBufferSysctlPath),
 		shellQuote(hysteriaLogrotatePath),
@@ -1707,7 +1847,7 @@ func (a *agent) ensureServiceFileLogging() error {
 		return err
 	}
 
-	dropInPath := filepath.Join(dropInDir, "mxinhy-logging.conf")
+	dropInPath := filepath.Join(dropInDir, "prismmx-logging.conf")
 	content := "[Service]\n" +
 		"StandardOutput=append:" + hysteriaLogPath + "\n" +
 		"StandardError=append:" + hysteriaLogPath + "\n"
@@ -1717,6 +1857,9 @@ func (a *agent) ensureServiceFileLogging() error {
 		if err := os.WriteFile(dropInPath, []byte(content), 0o644); err != nil {
 			return err
 		}
+	}
+	if err := os.Remove(filepath.Join(dropInDir, "mxinhy-logging.conf")); err == nil {
+		needReload = true
 	}
 
 	a.ensureHysteriaLogrotate()
@@ -1744,6 +1887,7 @@ func (a *agent) ensureHysteriaLogrotate() {
 		"    compress\n" +
 		"    delaycompress\n" +
 		"}\n"
+	_ = os.Remove("/etc/logrotate.d/mxinhy-agent")
 	existing, _ := os.ReadFile(hysteriaLogrotatePath)
 	if string(existing) == content {
 		return

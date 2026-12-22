@@ -1836,9 +1836,9 @@ func (s *hysteriaService) decryptNode(record nodeRecord) (map[string]any, error)
 		"agent_report_interval_seconds":    maxInt(record.AgentReportIntervalSeconds, 1),
 		"agent_task_poll_interval_seconds": maxInt(record.AgentTaskPollIntervalSeconds, 1),
 		"watchdog_interval_seconds":        normalizeWatchdogIntervalSeconds(record.WatchdogIntervalSeconds),
-		"agent_install_path":               defaultString(record.AgentInstallPath, "/usr/local/bin/mxinhy-agent"),
-		"agent_config_path":                defaultString(record.AgentConfigPath, "/etc/mxinhy-agent.json"),
-		"agent_service_name":               defaultString(record.AgentServiceName, "mxinhy-agent"),
+		"agent_install_path":               defaultString(record.AgentInstallPath, "/usr/local/bin/prismmx-agent"),
+		"agent_config_path":                defaultString(record.AgentConfigPath, "/etc/prismmx-agent.json"),
+		"agent_service_name":               defaultString(record.AgentServiceName, "prismmx-agent"),
 		"created_at":                       formatTime(record.CreatedAt),
 		"updated_at":                       formatTime(record.UpdatedAt),
 	}, nil
@@ -1927,9 +1927,9 @@ func (s *hysteriaService) normalizeNodePayload(payload map[string]any, current *
 		"agent_report_interval_seconds":    boundedInt(payload["agent_report_interval_seconds"], 1, 86400, maxInt(intValue(currentMap["agent_report_interval_seconds"]), 10)),
 		"agent_task_poll_interval_seconds": boundedInt(payload["agent_task_poll_interval_seconds"], 1, 86400, maxInt(intValue(currentMap["agent_task_poll_interval_seconds"]), 1)),
 		"watchdog_interval_seconds":        boundedInt(payload["watchdog_interval_seconds"], minWatchdogIntervalSeconds, maxWatchdogIntervalSeconds, normalizeWatchdogIntervalSeconds(intValue(currentMap["watchdog_interval_seconds"]))),
-		"agent_install_path":               defaultString(toTrimmedString(payload["agent_install_path"]), defaultString(toString(currentMap["agent_install_path"]), "/usr/local/bin/mxinhy-agent")),
-		"agent_config_path":                defaultString(toTrimmedString(payload["agent_config_path"]), defaultString(toString(currentMap["agent_config_path"]), "/etc/mxinhy-agent.json")),
-		"agent_service_name":               defaultString(toTrimmedString(payload["agent_service_name"]), defaultString(toString(currentMap["agent_service_name"]), "mxinhy-agent")),
+		"agent_install_path":               defaultString(toTrimmedString(payload["agent_install_path"]), defaultString(toString(currentMap["agent_install_path"]), "/usr/local/bin/prismmx-agent")),
+		"agent_config_path":                defaultString(toTrimmedString(payload["agent_config_path"]), defaultString(toString(currentMap["agent_config_path"]), "/etc/prismmx-agent.json")),
+		"agent_service_name":               defaultString(toTrimmedString(payload["agent_service_name"]), defaultString(toString(currentMap["agent_service_name"]), "prismmx-agent")),
 	}
 
 	if _, exists := payload["udp_buffer_mb"]; !exists && current != nil {
@@ -3076,10 +3076,10 @@ func (s *hysteriaService) logs(ctx context.Context, nodeID int64, source string)
 	}
 	if nodeHasHysteria2(*node) && nodeHasVlessReality(*node) {
 		serviceName := defaultString(node.VlessServiceName, defaultVlessServiceName)
-		cmd := fmt.Sprintf(`echo '[Hysteria2]'; tail -n 30 /var/log/mxinhy-agent/hysteria.log 2>/dev/null || echo 'Hysteria2 日志尚未生成'; echo ''; echo '[Xray / VLESS]'; if out=$(journalctl -u %s -n 300 --no-pager 2>/dev/null); then printf '%%s\n' "$out" | awk 'index($0, "[api -> api]") == 0' | tail -n 30; else echo 'Xray 日志不可用'; fi`, shellQuote(serviceName))
+		cmd := fmt.Sprintf(`echo '[Hysteria2]'; tail -n 30 /var/log/prismmx-agent/hysteria.log 2>/dev/null || echo 'Hysteria2 日志尚未生成'; echo ''; echo '[Xray / VLESS]'; if out=$(journalctl -u %s -n 300 --no-pager 2>/dev/null); then printf '%%s\n' "$out" | awk 'index($0, "[api -> api]") == 0' | tail -n 30; else echo 'Xray 日志不可用'; fi`, shellQuote(serviceName))
 		return s.remote.run(*node, cmd, "")
 	}
-	return s.remote.run(*node, `tail -n 50 /var/log/mxinhy-agent/hysteria.log 2>/dev/null || echo "节点日志文件尚未生成，请先通过 Agent 重新下发配置或重启服务以启用文件日志"`, "")
+	return s.remote.run(*node, `tail -n 50 /var/log/prismmx-agent/hysteria.log 2>/dev/null || echo "节点日志文件尚未生成，请先通过 Agent 重新下发配置或重启服务以启用文件日志"`, "")
 }
 
 func normalizeNodeLogSource(source string) string {
@@ -3481,7 +3481,7 @@ func (s *hysteriaService) deployAgentBootstrap(ctx context.Context, node nodeRec
 	downloadURL := s.buildAgentBinaryDownloadURL(resolved, target, toString(bootstrap["agent_id"]), toString(bootstrap["agent_secret"]))
 	downloadTempPath := toString(bootstrap["agent_install_path"]) + ".download.tmp"
 	serviceUnitPath := "/etc/systemd/system/" + toString(bootstrap["agent_service_name"]) + ".service"
-	command := strings.Join([]string{
+	commandParts := []string{
 		"set -e",
 		"mkdir -p " + shellQuote(filepath.Dir(toString(bootstrap["agent_install_path"]))),
 		"rm -f " + shellQuote(downloadTempPath),
@@ -3493,11 +3493,20 @@ func (s *hysteriaService) deployAgentBootstrap(ctx context.Context, node nodeRec
 		"chmod 600 " + shellQuote(toString(bootstrap["agent_config_path"])),
 		"echo " + shellQuote(base64.StdEncoding.EncodeToString([]byte(serviceUnit))) + " | base64 -d > " + shellQuote(serviceUnitPath),
 		"chmod 644 " + shellQuote(serviceUnitPath),
+	}
+	if toString(bootstrap["agent_service_name"]) != "mxinhy-agent" {
+		commandParts = append(commandParts,
+			"systemctl disable --now mxinhy-agent >/dev/null 2>&1 || true",
+			"rm -f /etc/systemd/system/mxinhy-agent.service /usr/local/bin/mxinhy-agent /etc/mxinhy-agent.json",
+		)
+	}
+	commandParts = append(commandParts,
 		"systemctl daemon-reload",
 		"systemctl enable " + shellQuote(toString(bootstrap["agent_service_name"])) + " >/dev/null 2>&1 || true",
 		"systemctl restart " + shellQuote(toString(bootstrap["agent_service_name"])),
 		"echo Agent bootstrap completed",
-	}, " && ")
+	)
+	command := strings.Join(commandParts, " && ")
 	return s.remote.run(node, command, "ssh/bootstrap-agent")
 }
 
@@ -3516,16 +3525,18 @@ func (s *hysteriaService) humanizeNodeInstallOutput(output string) string {
 		strings.Contains(lower, "http://127.0.0.1"),
 		strings.Contains(message, "Agent 引导需要可访问的面板 API 地址"):
 		return "节点安装失败：Agent 无法访问面板接口。请先在系统设置中配置可被节点访问的面板公网地址（public_api_base_url），并确认节点可以访问该地址后再重试"
-	case strings.Contains(lower, "unit mxinhy-agent.service not found"),
+	case strings.Contains(lower, "unit prismmx-agent.service not found"),
+		strings.Contains(lower, "failed to restart prismmx-agent.service"),
+		strings.Contains(lower, "unit mxinhy-agent.service not found"),
 		strings.Contains(lower, "failed to restart mxinhy-agent.service"):
-		return "节点安装失败：Agent 服务尚未创建成功。请检查 Agent 安装包下载是否成功，以及 systemd 是否可正常加载 `mxinhy-agent.service` 后再重试"
+		return "节点安装失败：Agent 服务尚未创建成功。请检查 Agent 安装包下载是否成功，以及 systemd 是否可正常加载 `prismmx-agent.service` 后再重试"
 	default:
 		return message
 	}
 }
 
 func (s *hysteriaService) renderAgentServiceUnit(agentInstallPath string, agentConfigPath string) (string, error) {
-	templatePath := filepath.Join(projectRootFromConfig(*s.cfg), "deploy", "systemd", "mxinhy-agent.service")
+	templatePath := filepath.Join(projectRootFromConfig(*s.cfg), "deploy", "systemd", "prismmx-agent.service")
 	template, err := os.ReadFile(templatePath)
 	if err != nil || strings.TrimSpace(string(template)) == "" {
 		return "", errors.New("Agent systemd 模板不存在")
@@ -3585,12 +3596,13 @@ func (s *hysteriaService) buildHysteriaCleanupCommand(node nodeRecord) string {
 		"systemctl disable " + shellQuote(serviceName) + " >/dev/null 2>&1 || true",
 		"bash <(curl -fsSL https://get.hy2.sh/) --remove >/dev/null 2>&1 || true",
 		"rm -f " + shellQuote(defaultString(node.ConfigPath, "/etc/hysteria/config.yaml")),
+		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service.d/prismmx-logging.conf"),
 		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service.d/mxinhy-logging.conf"),
-		"rm -f /etc/logrotate.d/mxinhy-agent",
-		"rm -f /var/log/mxinhy-agent/hysteria.log",
-		"if command -v nft >/dev/null 2>&1; then nft delete table inet mxinhy_hop 2>/dev/null || true; fi",
-		"for tool in iptables ip6tables; do if command -v $tool >/dev/null 2>&1; then while $tool -t nat -D PREROUTING -j MXINHY_HOP 2>/dev/null; do :; done; $tool -t nat -F MXINHY_HOP 2>/dev/null || true; $tool -t nat -X MXINHY_HOP 2>/dev/null || true; fi; done",
-		"rm -f /etc/sysctl.d/99-mxinhy-udp-buffer.conf",
+		"rm -f /etc/logrotate.d/prismmx-agent /etc/logrotate.d/mxinhy-agent",
+		"rm -f /var/log/prismmx-agent/hysteria.log /var/log/mxinhy-agent/hysteria.log",
+		"if command -v nft >/dev/null 2>&1; then nft delete table inet prismmx_hop 2>/dev/null || true; nft delete table inet mxinhy_hop 2>/dev/null || true; fi",
+		"for tool in iptables ip6tables; do if command -v $tool >/dev/null 2>&1; then for chain in PRISMMX_HOP MXINHY_HOP; do while $tool -t nat -D PREROUTING -j $chain 2>/dev/null; do :; done; $tool -t nat -F $chain 2>/dev/null || true; $tool -t nat -X $chain 2>/dev/null || true; done; fi; done",
+		"rm -f /etc/sysctl.d/99-prismmx-udp-buffer.conf /etc/sysctl.d/99-mxinhy-udp-buffer.conf",
 		"systemctl daemon-reload >/dev/null 2>&1 || true",
 	}
 	if normalizeTLSMode(node.TLSMode) == "self_signed" {
@@ -3608,11 +3620,12 @@ func (s *hysteriaService) buildXrayCleanupCommand(node nodeRecord) string {
 		"systemctl stop " + shellQuote(serviceName) + " >/dev/null 2>&1 || true",
 		"systemctl disable " + shellQuote(serviceName) + " >/dev/null 2>&1 || true",
 		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service"),
+		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service.d/prismmx-logging.conf"),
 		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service.d/mxinhy-logging.conf"),
 		"rm -f " + shellQuote(defaultString(node.VlessConfigPath, defaultVlessConfigPath)),
 		"rm -f /usr/local/bin/xray",
 		"rm -rf /usr/local/share/xray",
-		"rm -f /var/log/mxinhy-agent/xray.log",
+		"rm -f /var/log/prismmx-agent/xray.log /var/log/mxinhy-agent/xray.log",
 		"systemctl daemon-reload >/dev/null 2>&1 || true",
 	}
 	return strings.Join(commands, "; ")
@@ -3634,12 +3647,12 @@ func (s *hysteriaService) buildRuntimeUninstallCommand(node nodeRecord) string {
 // buildAgentSelfUninstallCommand removes the agent itself in a detached shell so the
 // panel still receives the previous task result.
 func buildAgentSelfUninstallCommand(node nodeRecord) string {
-	serviceName := defaultString(node.AgentServiceName, "mxinhy-agent")
+	serviceName := defaultString(node.AgentServiceName, "prismmx-agent")
 	removeScript := strings.Join([]string{
 		"systemctl disable --now " + shellQuote(serviceName) + " >/dev/null 2>&1 || true",
 		"rm -f " + shellQuote("/etc/systemd/system/"+serviceName+".service"),
-		"rm -f " + shellQuote(defaultString(node.AgentInstallPath, "/usr/local/bin/mxinhy-agent")),
-		"rm -f " + shellQuote(defaultString(node.AgentConfigPath, "/etc/mxinhy-agent.json")),
+		"rm -f " + shellQuote(defaultString(node.AgentInstallPath, "/usr/local/bin/prismmx-agent")),
+		"rm -f " + shellQuote(defaultString(node.AgentConfigPath, "/etc/prismmx-agent.json")),
 		"systemctl daemon-reload >/dev/null 2>&1 || true",
 	}, " && ")
 	return "nohup sh -c " + shellQuote("sleep 2; "+removeScript) + " >/dev/null 2>&1 &"

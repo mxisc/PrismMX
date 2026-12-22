@@ -94,5 +94,5 @@ func normalizeMasqueradeType(raw string) string {
 
 func buildDisabledUserpassBlock(node nodeRecord) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(node.ObfsPassword) + "|" + strings.TrimSpace(node.Name) + "|" + strings.TrimSpace(node.Host)))
-	return fmt.Sprintf("      __mxinhy_disabled__: %s", hex.EncodeToString(sum[:16]))
+	return fmt.Sprintf("      __prismmx_disabled__: %s", hex.EncodeToString(sum[:16]))
 }

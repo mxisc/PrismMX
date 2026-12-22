@@ -10,7 +10,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"mxinhy/internal/nodemonitor"
+	"prismmx/internal/nodemonitor"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	embeddedassets "mxinhy"
+	embeddedassets "prismmx"
 )
 
 type apiEnvelope struct {
@@ -464,14 +464,14 @@ func (a *App) handleAgentDownload(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, http.StatusForbidden, "Agent 下载链接无效或已过期")
 		return
 	}
-	binaryPath := filepath.Join(projectRootFromConfig(*a.config), "artifacts", "agent", "mxinhy-agent-"+target)
+	binaryPath := filepath.Join(projectRootFromConfig(*a.config), "artifacts", "agent", "prismmx-agent-"+target)
 	info, err := os.Stat(binaryPath)
 	if err != nil || info.IsDir() {
 		writeError(writer, http.StatusNotFound, "Agent 安装包暂不可用，请稍后重试")
 		return
 	}
 	writer.Header().Set("Content-Type", "application/octet-stream")
-	writer.Header().Set("Content-Disposition", `attachment; filename="mxinhy-agent-`+target+`"`)
+	writer.Header().Set("Content-Disposition", `attachment; filename="prismmx-agent-`+target+`"`)
 	writer.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	writer.Header().Set("Cache-Control", "private, no-store")
 	http.ServeFile(writer, request, binaryPath)
@@ -1183,7 +1183,7 @@ func (a *App) handleUpdateNotificationSettings(writer http.ResponseWriter, reque
 		a.config.SMTPPassword = password
 	}
 	a.config.SMTPFromEmail = fromEmail
-	a.config.SMTPFromName = defaultString(toTrimmedString(payload["smtp_from_name"]), "Hysteria2 Panel")
+	a.config.SMTPFromName = defaultString(toTrimmedString(payload["smtp_from_name"]), "PrismMX")
 	a.config.SMTPNotifyEmail = notifyEmail
 	if err := a.settings.set(request.Context(), settingSMTPEnabled, strconv.FormatBool(a.config.SMTPEnabled)); err != nil {
 		writeError(writer, http.StatusInternalServerError, "通知设置保存失败")

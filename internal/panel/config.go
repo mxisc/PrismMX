@@ -15,7 +15,7 @@ const (
 	DefaultBindAddr    = "127.0.0.1:18080"
 	defaultStaticDir   = "public"
 	defaultEnv         = "production"
-	defaultSessionName = "hy2_panel_session"
+	defaultSessionName = "prismmx_session"
 	defaultDBPort      = 3306
 	defaultDBCharset   = "utf8mb4"
 )
@@ -83,7 +83,7 @@ func LoadConfig(configPath string) (Config, error) {
 		Env:                     envString(values, "ENV", defaultEnv),
 		LogLevel:                NormalizeLogLevel(envString(values, "LOG_LEVEL", defaultLogLevel)),
 		SessionName:             envString(values, "SESSION_NAME", defaultSessionName),
-		SiteTitle:               "Hysteria2 Panel",
+		SiteTitle:               "PrismMX",
 		SiteIconURL:             "",
 		PublicAPIBaseURL:        envString(values, "PUBLIC_API_BASE_URL", ""),
 		ObfsDisabledNodeIDs:     envString(values, "HYSTERIA_OBFS_DISABLED_NODES", ""),
@@ -112,7 +112,7 @@ func LoadConfig(configPath string) (Config, error) {
 		SMTPUsername:            "",
 		SMTPPassword:            "",
 		SMTPFromEmail:           "",
-		SMTPFromName:            "Hysteria2 Panel",
+		SMTPFromName:            "PrismMX",
 		SMTPNotifyEmail:         "",
 		DBHost:                  envString(values, "DB_HOST", ""),
 		DBPort:                  envInt(values, "DB_PORT", defaultDBPort),

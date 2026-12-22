@@ -102,7 +102,7 @@ func initializeFreshSetup(ctx context.Context, current Config, payload setupPayl
 	cfg.DBPassword = payload.Password
 	cfg.DBCharset = payload.Charset
 	cfg.PublicAPIBaseURL = normalizePublicAPIBaseURL(payload.PublicAPIBaseURL)
-	cfg.SiteTitle = defaultString(current.SiteTitle, "Hysteria2 Panel")
+	cfg.SiteTitle = defaultString(current.SiteTitle, "PrismMX")
 	cfg.Env = defaultString(current.Env, defaultEnv)
 	cfg.SessionName = defaultString(current.SessionName, defaultSessionName)
 	cfg.EncryptionKey = defaultString(current.EncryptionKey, mustRandomHex(32))

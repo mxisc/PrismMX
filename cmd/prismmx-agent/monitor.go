@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"mxinhy/internal/nodemonitor"
+	"prismmx/internal/nodemonitor"
 	"os"
 	"strconv"
 	"strings"

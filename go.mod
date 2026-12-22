@@ -1,4 +1,4 @@
-module mxinhy
+module prismmx
 
 go 1.23.0
 

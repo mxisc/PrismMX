@@ -123,7 +123,7 @@ func advanceNodeAlert(cfg Config, n alertNode, state nodeAlertState, now time.Ti
 		return state, false, nil
 	}
 	body := fmt.Sprintf("节点「%s」（编号 %d）已连续至少 %d 秒未收到有效采样。\n请检查节点网络、Agent 和服务运行状态。\n检测时间：%s", n.name, n.id, cfg.NodeAlertTimeoutSeconds, now.Format(time.RFC3339))
-	if err := send(cfg, cfg.SMTPNotifyEmail, "Hysteria2MX 节点采样异常", body); err != nil {
+	if err := send(cfg, cfg.SMTPNotifyEmail, "PrismMX 节点采样异常", body); err != nil {
 		state.RetryAt = now.Add(5 * time.Minute).Unix()
 		return state, true, err
 	}

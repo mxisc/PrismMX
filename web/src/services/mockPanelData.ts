@@ -506,9 +506,9 @@ function createNode(
     agent_report_interval_seconds: 10,
     agent_task_poll_interval_seconds: 1,
     watchdog_interval_seconds: 30,
-    agent_install_path: '/usr/local/bin/mxinhy-agent',
-    agent_config_path: '/etc/mxinhy-agent.json',
-    agent_service_name: 'mxinhy-agent',
+    agent_install_path: '/usr/local/bin/prismmx-agent',
+    agent_config_path: '/etc/prismmx-agent.json',
+    agent_service_name: 'prismmx-agent',
     agent:
       id % 3 === 0
         ? null
