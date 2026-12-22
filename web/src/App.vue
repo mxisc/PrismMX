@@ -1991,7 +1991,7 @@ async function setSection(id: SectionId) {
 
   if (id === 'permissions' && session.value && !adminsLoaded.value) {
     try {
-      await withBusyAction('admins', loadAdmins, '已刷新管理员列表', false)
+      await loadAdmins()
     } catch {
       admins.value = []
     }
@@ -3597,95 +3597,119 @@ async function handleSendTestNotification() {
       <section v-else-if="currentSection === 'notifications'" class="content-page">
         <section class="content-stack mail-stack">
           <article class="hero-card mail-hero-card">
-            <div>
-              <p class="eyebrow">邮件通知</p>
-              <h2>邮件通知</h2>
+            <div class="mail-hero-heading">
+              <p class="eyebrow">通知服务</p>
+              <div class="mail-hero-title-row">
+                <h2>邮件通知</h2>
+                <span class="mail-state-badge" :class="{ active: notificationSettingsForm.smtp_enabled }">
+                  {{ notificationSettingsForm.smtp_enabled ? 'SMTP 已启用' : 'SMTP 未启用' }}
+                </span>
+              </div>
             </div>
-            <label class="mail-status-toggle" :class="{ active: notificationSettingsForm.smtp_enabled }">
-              <input v-model="notificationSettingsForm.smtp_enabled" type="checkbox" />
-              <span>{{ notificationSettingsForm.smtp_enabled ? '已启用' : '未启用' }}</span>
-            </label>
-            <div class="hero-actions">
+            <div class="mail-hero-actions">
+              <div class="mail-master-switch">
+                <span>SMTP 服务</span>
+                <ToggleSwitch v-model="notificationSettingsForm.smtp_enabled" label="启用 SMTP 通知" />
+              </div>
               <button class="secondary" :disabled="busyAction === 'notification-test'" @click="handleSendTestNotification">发送测试</button>
               <button class="primary" :disabled="busyAction === 'notification-settings'" @click="handleSaveNotificationSettings">保存通知</button>
             </div>
           </article>
 
-          <section class="mail-notification-grid">
+          <section class="mail-layout">
             <article class="card mail-config-card">
               <div class="section-head">
                 <div>
-                  <p class="eyebrow">服务器</p>
-                  <h3>SMTP 连接</h3>
+                  <p class="eyebrow">SMTP</p>
+                  <h3>发信通道配置</h3>
                 </div>
               </div>
-              <div class="background-config-grid mail-fields-grid">
-                <label class="config-field">
-                  <span class="meta-label">SMTP 服务器</span>
-                  <input v-model="notificationSettingsForm.smtp_host" class="background-select" type="text" placeholder="smtp.example.com" />
-                </label>
-                <label class="config-field">
-                  <span class="meta-label">端口</span>
-                  <input v-model.number="notificationSettingsForm.smtp_port" class="background-select" type="number" min="1" max="65535" />
-                </label>
-                <label class="config-field">
-                  <span class="meta-label">加密方式</span>
-                  <select v-model="notificationSettingsForm.smtp_encryption" class="background-select">
-                    <option value="tls">STARTTLS</option>
-                    <option value="ssl">SSL</option>
-                    <option value="none">不加密</option>
-                  </select>
-                </label>
+              <div class="mail-form-sections">
+                <div class="mail-conn-grid">
+                  <label class="config-field">
+                    <span class="meta-label">SMTP 服务器</span>
+                    <input v-model="notificationSettingsForm.smtp_host" class="background-select" type="text" placeholder="smtp.example.com" />
+                  </label>
+                  <label class="config-field">
+                    <span class="meta-label">端口</span>
+                    <input v-model.number="notificationSettingsForm.smtp_port" class="background-select" type="number" min="1" max="65535" />
+                  </label>
+                  <label class="config-field">
+                    <span class="meta-label">加密方式</span>
+                    <select v-model="notificationSettingsForm.smtp_encryption" class="background-select">
+                      <option value="tls">STARTTLS</option>
+                      <option value="ssl">SSL</option>
+                      <option value="none">不加密</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="mail-account-grid">
+                  <label class="config-field">
+                    <span class="meta-label">SMTP 用户名</span>
+                    <input v-model="notificationSettingsForm.smtp_username" class="background-select" type="text" autocomplete="off" />
+                  </label>
+                  <label class="config-field">
+                    <span class="meta-label">SMTP 密码</span>
+                    <input
+                      v-model="notificationSettingsForm.smtp_password"
+                      class="background-select"
+                      type="password"
+                      autocomplete="new-password"
+                      :placeholder="notificationSettingsForm.smtp_password_configured ? '已保存，留空不修改' : '请输入 SMTP 密码'"
+                    />
+                  </label>
+                  <label class="config-field">
+                    <span class="meta-label">发件邮箱</span>
+                    <input v-model="notificationSettingsForm.smtp_from_email" class="background-select" type="email" placeholder="noreply@example.com" />
+                  </label>
+                  <label class="config-field">
+                    <span class="meta-label">发件名称</span>
+                    <input v-model="notificationSettingsForm.smtp_from_name" class="background-select" type="text" placeholder="PrismMX" />
+                  </label>
+                  <label class="config-field wide-field">
+                    <span class="meta-label">接收邮箱</span>
+                    <input v-model="notificationSettingsForm.smtp_notify_email" class="background-select" type="email" placeholder="admin@example.com" />
+                  </label>
+                </div>
               </div>
             </article>
 
-            <article class="card mail-config-card">
+            <article class="card mail-config-card mail-alert-card">
               <div class="section-head">
                 <div>
-                  <p class="eyebrow">账号</p>
-                  <h3>认证与收发件人</h3>
+                  <p class="eyebrow">告警策略</p>
+                  <h3>节点异常通知</h3>
                 </div>
               </div>
-              <div class="background-config-grid mail-fields-grid">
-                <label class="config-field">
-                  <span class="meta-label">SMTP 用户名</span>
-                  <input v-model="notificationSettingsForm.smtp_username" class="background-select" type="text" autocomplete="off" />
-                </label>
-                <label class="config-field">
-                  <span class="meta-label">SMTP 密码</span>
-                  <input
-                    v-model="notificationSettingsForm.smtp_password"
-                    class="background-select"
-                    type="password"
-                    autocomplete="new-password"
-                    :placeholder="notificationSettingsForm.smtp_password_configured ? '已保存，留空不修改' : '请输入 SMTP 密码'"
-                  />
-                </label>
-                <label class="config-field">
-                  <span class="meta-label">发件邮箱</span>
-                  <input v-model="notificationSettingsForm.smtp_from_email" class="background-select" type="email" placeholder="noreply@example.com" />
-                </label>
-                <label class="config-field">
-                  <span class="meta-label">发件名称</span>
-                  <input v-model="notificationSettingsForm.smtp_from_name" class="background-select" type="text" placeholder="PrismMX" />
-                </label>
-                <label class="config-field">
-                  <span class="meta-label">接收邮箱</span>
-                  <input v-model="notificationSettingsForm.smtp_notify_email" class="background-select" type="email" placeholder="admin@example.com" />
-                </label>
-                <label class="config-field">
-                  <span class="meta-label">节点采样异常通知</span>
-                  <span><input v-model="notificationSettingsForm.node_alert_enabled" type="checkbox" /> 启用（需开启 SMTP）</span>
-                </label>
+              <div class="mail-alert-body">
+                <div class="setting-toggle-row">
+                  <div class="setting-toggle-copy">
+                    <span class="setting-toggle-title">节点采样异常通知</span>
+                    <span class="setting-toggle-desc">需先开启 SMTP 服务</span>
+                  </div>
+                  <ToggleSwitch v-model="notificationSettingsForm.node_alert_enabled" label="节点采样异常通知" />
+                </div>
+
                 <label class="config-field">
                   <span class="meta-label">连续无采样告警时间（秒）</span>
                   <input v-model.number="notificationSettingsForm.node_alert_timeout_seconds" class="background-select" type="number" min="30" max="86400" />
-                  <small>同次异常仅通知一次，恢复采样后重新计次。</small>
+                  <small class="mail-field-hint">同次异常仅通知一次，恢复采样后重新计次。</small>
                 </label>
+
+                <div class="mail-summary-list">
+                  <div class="mail-summary-item">
+                    <span>发信通道</span>
+                    <strong>{{ notificationSettingsForm.smtp_host ? `${notificationSettingsForm.smtp_host}:${notificationSettingsForm.smtp_port}` : '未配置' }}</strong>
+                  </div>
+                  <div class="mail-summary-item">
+                    <span>告警状态</span>
+                    <strong>{{ notificationSettingsForm.smtp_enabled && notificationSettingsForm.node_alert_enabled ? `已生效 · ${notificationSettingsForm.node_alert_timeout_seconds}s` : '未启用' }}</strong>
+                  </div>
+                </div>
               </div>
             </article>
           </section>
-
         </section>
       </section>
 
@@ -3802,10 +3826,12 @@ async function handleSendTestNotification() {
                 </div>
 
                 <div class="background-config-grid appearance-form-grid">
-                  <label class="config-field inline-check-field wide-field appearance-toggle-field">
-                    <input v-model="systemSettingsForm.mock_panel_enabled" type="checkbox" />
-                    <span class="meta-label">启用 Mock 数据面板</span>
-                  </label>
+                  <div class="wide-field setting-toggle-row">
+                    <div class="setting-toggle-copy">
+                      <span class="setting-toggle-title">启用 Mock 数据面板</span>
+                    </div>
+                    <ToggleSwitch v-model="systemSettingsForm.mock_panel_enabled" label="启用 Mock 数据面板" />
+                  </div>
                   <label class="config-field">
                     <span class="meta-label">Mock 节点数</span>
                     <input v-model.number="systemSettingsForm.mock_node_count" class="background-select" type="number" min="1" max="200" />
@@ -3845,10 +3871,12 @@ async function handleSendTestNotification() {
                 </div>
 
                 <div class="background-config-grid security-config-grid appearance-form-grid">
-                  <label class="config-field inline-check-field wide-field appearance-toggle-field">
-                    <input v-model="systemSettingsForm.bruteforce_enabled" type="checkbox" />
-                    <span class="meta-label">启用登录防暴力破解</span>
-                  </label>
+                  <div class="wide-field setting-toggle-row">
+                    <div class="setting-toggle-copy">
+                      <span class="setting-toggle-title">启用登录防暴力破解</span>
+                    </div>
+                    <ToggleSwitch v-model="systemSettingsForm.bruteforce_enabled" label="启用登录防暴力破解" />
+                  </div>
                   <label class="config-field">
                     <span class="meta-label">最大失败次数</span>
                     <input v-model.number="systemSettingsForm.bruteforce_max_attempts" class="background-select" type="number" min="1" max="30" />
