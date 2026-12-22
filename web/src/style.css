@@ -388,12 +388,6 @@ button {
   padding-right: 46px;
 }
 
-.session-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: #cbd5e1;
-}
-
 .auth-submit {
   min-height: 54px;
   margin-top: 2px;
@@ -427,16 +421,6 @@ button {
 .auth-submit:hover:not(:disabled) {
   transform: translateY(-1px);
   box-shadow: 0 20px 36px rgba(168, 85, 247, 0.34);
-}
-
-.session-card {
-  display: grid;
-  gap: 8px;
-  padding: 16px 18px;
-  border: 1px solid var(--panel-border);
-  border-radius: 16px;
-  background: rgba(18, 29, 48, 0.46);
-  box-shadow: var(--glass-highlight);
 }
 
 .error-text {
@@ -482,7 +466,7 @@ button {
 
 .sidebar-top {
   display: grid;
-  gap: 14px;
+  gap: 12px;
 }
 
 .sidebar-brand-card {
@@ -513,10 +497,10 @@ button {
   top: 0;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 14px;
   height: 100vh;
   min-height: 0;
-  padding: 32px 24px 30px;
+  padding: 28px 20px 18px;
   border-right: 1px solid var(--panel-border);
   background: rgba(9, 15, 26, 0.52);
   backdrop-filter: blur(22px) saturate(155%);
@@ -544,13 +528,14 @@ button {
 
 .nav-list {
   display: grid;
+  align-content: start;
   flex: 1 1 auto;
   min-height: 0;
   gap: 10px;
-  margin: 4px 0 0;
-  padding-top: 4px;
-  padding-right: 4px;
-  overflow: auto;
+  margin: 4px -4px 0;
+  padding: 4px 6px 4px 4px;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .nav-item,
@@ -578,37 +563,90 @@ button {
   border-color: var(--accent-border);
 }
 
-.logout-button {
-  width: 100%;
+.nav-item:focus {
+  outline: none;
 }
 
-.session-card-head {
+.nav-item:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(79, 140, 255, 0.35);
+}
+
+.sidebar-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+  margin-top: auto;
+  padding: 14px 4px 0;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
 }
 
-.session-card strong {
-  font-size: 16px;
-  color: var(--text-strong);
+.sidebar-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
 }
 
-.session-card p {
-  margin: 0;
-  color: var(--text-muted);
-}
-
-.session-role-pill {
+.sidebar-user-avatar {
   display: inline-flex;
   align-items: center;
-  padding: 4px 10px;
-  font-size: 11px;
-  font-weight: 700;
-  color: #cfe0ff;
-  border: 1px solid var(--accent-border);
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
   border-radius: 999px;
-  background: var(--accent-soft);
+  font-size: 13px;
+  font-weight: 700;
+  color: #dbeafe;
+  background: rgba(79, 140, 255, 0.18);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+}
+
+.sidebar-user-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sidebar-user-name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-user-sub {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-logout-btn {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.18s ease, background-color 0.18s ease;
+}
+
+.sidebar-logout-btn:hover {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.14);
 }
 .user-status.active,
 .success {
@@ -709,31 +747,80 @@ button {
 
 .sidebar,
 .nav-list,
-.content-page {
+.content-page,
+.modal-card,
+.audit-preview-list,
+.terminal-output,
+.health-issue-list {
   scrollbar-width: thin;
-  scrollbar-color: rgba(96, 165, 250, 0.48) rgba(15, 23, 42, 0.38);
+  scrollbar-color: rgba(226, 232, 240, 0.18) transparent;
 }
 
 .sidebar::-webkit-scrollbar,
 .nav-list::-webkit-scrollbar,
-.content-page::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+.content-page::-webkit-scrollbar,
+.modal-card::-webkit-scrollbar,
+.audit-preview-list::-webkit-scrollbar,
+.terminal-output::-webkit-scrollbar,
+.health-issue-list::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.nav-list::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
 }
 
 .sidebar::-webkit-scrollbar-track,
 .nav-list::-webkit-scrollbar-track,
-.content-page::-webkit-scrollbar-track {
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.38);
+.content-page::-webkit-scrollbar-track,
+.modal-card::-webkit-scrollbar-track,
+.audit-preview-list::-webkit-scrollbar-track,
+.terminal-output::-webkit-scrollbar-track,
+.health-issue-list::-webkit-scrollbar-track,
+.sidebar::-webkit-scrollbar-corner,
+.nav-list::-webkit-scrollbar-corner,
+.content-page::-webkit-scrollbar-corner,
+.modal-card::-webkit-scrollbar-corner,
+.audit-preview-list::-webkit-scrollbar-corner,
+.terminal-output::-webkit-scrollbar-corner,
+.health-issue-list::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .sidebar::-webkit-scrollbar-thumb,
 .nav-list::-webkit-scrollbar-thumb,
-.content-page::-webkit-scrollbar-thumb {
-  border: 2px solid rgba(15, 23, 42, 0.38);
+.content-page::-webkit-scrollbar-thumb,
+.modal-card::-webkit-scrollbar-thumb,
+.audit-preview-list::-webkit-scrollbar-thumb,
+.terminal-output::-webkit-scrollbar-thumb,
+.health-issue-list::-webkit-scrollbar-thumb {
+  border: 1px solid transparent;
   border-radius: 999px;
-  background: rgba(96, 165, 250, 0.58);
+  background: rgba(226, 232, 240, 0.16);
+  background-clip: padding-box;
+}
+
+.nav-list::-webkit-scrollbar-thumb {
+  background: rgba(226, 232, 240, 0.08);
+  background-clip: padding-box;
+}
+
+.nav-list:hover::-webkit-scrollbar-thumb {
+  background: rgba(226, 232, 240, 0.26);
+  background-clip: padding-box;
+}
+
+.sidebar::-webkit-scrollbar-thumb:hover,
+.nav-list::-webkit-scrollbar-thumb:hover,
+.content-page::-webkit-scrollbar-thumb:hover,
+.modal-card::-webkit-scrollbar-thumb:hover,
+.audit-preview-list::-webkit-scrollbar-thumb:hover,
+.terminal-output::-webkit-scrollbar-thumb:hover,
+.health-issue-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 197, 255, 0.45);
+  background-clip: padding-box;
 }
 
 .modal-overlay {
@@ -2138,35 +2225,6 @@ button {
   height: 100%;
   max-height: none;
   margin-top: 0;
-}
-
-.audit-preview-list,
-.terminal-output,
-.health-issue-list {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(96, 165, 250, 0.48) rgba(15, 23, 42, 0.38);
-}
-
-.audit-preview-list::-webkit-scrollbar,
-.terminal-output::-webkit-scrollbar,
-.health-issue-list::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.audit-preview-list::-webkit-scrollbar-track,
-.terminal-output::-webkit-scrollbar-track,
-.health-issue-list::-webkit-scrollbar-track {
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.38);
-}
-
-.audit-preview-list::-webkit-scrollbar-thumb,
-.terminal-output::-webkit-scrollbar-thumb,
-.health-issue-list::-webkit-scrollbar-thumb {
-  border: 2px solid rgba(15, 23, 42, 0.38);
-  border-radius: 999px;
-  background: rgba(96, 165, 250, 0.58);
 }
 
 .audit-pagination {

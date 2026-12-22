@@ -1368,37 +1368,40 @@ onBeforeUnmount(() => {
   width: 100%;
   overflow: auto;
   scrollbar-width: thin;
-  scrollbar-color: rgba(96, 165, 250, 0.45) var(--panel-bg-soft);
+  scrollbar-color: rgba(226, 232, 240, 0.18) transparent;
 }
 
 .routing-table-wrap::-webkit-scrollbar,
 .routing-tag-box::-webkit-scrollbar,
 .routing-code-textarea::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 .routing-table-wrap::-webkit-scrollbar-track,
 .routing-tag-box::-webkit-scrollbar-track,
 .routing-code-textarea::-webkit-scrollbar-track {
-  background: var(--panel-bg-soft);
+  background: transparent;
 }
 
 .routing-table-wrap::-webkit-scrollbar-thumb,
 .routing-tag-box::-webkit-scrollbar-thumb,
 .routing-code-textarea::-webkit-scrollbar-thumb {
-  background: rgba(96, 165, 250, 0.42);
+  border: 1px solid transparent;
   border-radius: 999px;
+  background: rgba(226, 232, 240, 0.16);
+  background-clip: padding-box;
 }
 
 .routing-table-wrap::-webkit-scrollbar-thumb:hover,
 .routing-tag-box::-webkit-scrollbar-thumb:hover,
 .routing-code-textarea::-webkit-scrollbar-thumb:hover {
-  background: rgba(96, 165, 250, 0.65);
+  background: rgba(148, 197, 255, 0.45);
+  background-clip: padding-box;
 }
 
 .routing-table-wrap::-webkit-scrollbar-corner {
-  background: var(--panel-bg-soft);
+  background: transparent;
 }
 
 .routing-table {
@@ -1760,7 +1763,7 @@ onBeforeUnmount(() => {
   cursor: text;
   transition: border-color 0.15s, box-shadow 0.15s;
   scrollbar-width: thin;
-  scrollbar-color: rgba(96, 165, 250, 0.45) var(--panel-bg-soft);
+  scrollbar-color: rgba(226, 232, 240, 0.18) transparent;
 }
 
 .routing-tag-box:focus-within {
@@ -1888,7 +1891,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.6;
   scrollbar-width: thin;
-  scrollbar-color: rgba(96, 165, 250, 0.45) var(--panel-bg-soft);
+  scrollbar-color: rgba(226, 232, 240, 0.18) transparent;
 }
 
 @media (max-width: 1024px) {
@@ -1940,11 +1943,11 @@ onBeforeUnmount(() => {
   max-height: 240px;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: rgba(96, 165, 250, 0.45) var(--panel-bg-soft);
+  scrollbar-color: rgba(226, 232, 240, 0.18) transparent;
 }
 
 .routing-popover::-webkit-scrollbar {
-  width: 6px;
+  width: 5px;
 }
 
 .routing-popover::-webkit-scrollbar-track {
@@ -1952,8 +1955,10 @@ onBeforeUnmount(() => {
 }
 
 .routing-popover::-webkit-scrollbar-thumb {
-  background: rgba(96, 165, 250, 0.42);
+  border: 1px solid transparent;
   border-radius: 999px;
+  background: rgba(226, 232, 240, 0.16);
+  background-clip: padding-box;
 }
 
 .routing-popover-list {

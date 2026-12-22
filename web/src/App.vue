@@ -3011,28 +3011,19 @@ async function handleSendTestNotification() {
           <p class="sidebar-brand-text">Hysteria2 Web Console</p>
         </div>
 
-        <div class="session-card">
-          <div class="session-card-head">
-            <span class="session-label">当前登录</span>
-            <span class="session-role-pill">{{ adminRoleLabelMap[session.role] }}</span>
+        <div class="sidebar-version-row">
+          <div
+            class="sidebar-version"
+            :class="{ 'sidebar-version-update': versionUpdateAvailable, 'sidebar-version-upgrading': versionUpgrading }"
+            @click="handleVersionClick"
+          >
+            <span v-if="versionUpgrading">升级中...</span>
+            <span v-else-if="versionChecking">检查中...</span>
+            <template v-else>
+              v{{ appVersion }}
+              <span v-if="versionUpdateAvailable" class="version-update-badge">更新 v{{ latestVersion }}</span>
+            </template>
           </div>
-          <strong>{{ session.displayName }}</strong>
-          <p>{{ session.username }}</p>
-        </div>
-      </div>
-
-      <div class="sidebar-version-row">
-        <div
-          class="sidebar-version"
-          :class="{ 'sidebar-version-update': versionUpdateAvailable, 'sidebar-version-upgrading': versionUpgrading }"
-          @click="handleVersionClick"
-        >
-          <span v-if="versionUpgrading">升级中...</span>
-          <span v-else-if="versionChecking">检查中...</span>
-          <template v-else>
-            v{{ appVersion }}
-            <span v-if="versionUpdateAvailable" class="version-update-badge">更新 v{{ latestVersion }}</span>
-          </template>
         </div>
       </div>
 
@@ -3046,8 +3037,32 @@ async function handleSendTestNotification() {
         >
           {{ item.label }}
         </button>
-        <button class="nav-item logout-button" @click="handleLogout">退出登录</button>
       </nav>
+
+      <div class="sidebar-footer">
+        <div
+          class="sidebar-user"
+          :title="`${session.displayName || session.username} (${session.username}) · ${adminRoleLabelMap[session.role]}`"
+        >
+          <span class="sidebar-user-avatar" aria-hidden="true">
+            {{ (session.displayName || session.username || 'A').trim().charAt(0).toUpperCase() }}
+          </span>
+          <div class="sidebar-user-meta">
+            <strong class="sidebar-user-name">{{ session.displayName || session.username }}</strong>
+            <span class="sidebar-user-sub">
+              <template
+                v-if="session.username && session.username.trim().toLowerCase() !== (session.displayName || '').trim().toLowerCase()"
+              >
+                {{ session.username }} · {{ adminRoleLabelMap[session.role] }}
+              </template>
+              <template v-else>{{ adminRoleLabelMap[session.role] }}</template>
+            </span>
+          </div>
+        </div>
+        <button type="button" class="sidebar-logout-btn" title="退出登录" @click="handleLogout">
+          退出
+        </button>
+      </div>
     </aside>
 
     <main class="content">
