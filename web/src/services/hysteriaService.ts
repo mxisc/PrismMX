@@ -335,6 +335,86 @@ export async function fetchUserTrafficStats(nodeId?: number | null, usernames: s
   return result.items
 }
 
+export interface UserTrafficStreamEvent {
+  type: 'snapshot' | 'traffic'
+  node_id?: number
+  items: UserTrafficStats[]
+  sampled_at_ms?: number
+}
+
+export function subscribeUserTrafficStream(
+  nodeIds: number[],
+  handlers: {
+    onUpdate: (event: UserTrafficStreamEvent) => void
+    onError?: () => void
+  },
+): () => void {
+  let closed = false
+  let source: EventSource | null = null
+  let mockTimer: number | null = null
+
+  const cleanIds = [...new Set(nodeIds.filter((id) => Number.isFinite(id) && id > 0))]
+
+  void shouldUseMockPanel().then((isMock) => {
+    if (closed) return
+    if (isMock || typeof EventSource === 'undefined') {
+      const emitMock = () => {
+        if (closed) return
+        const items = cleanIds.length
+          ? cleanIds.flatMap((id) => getMockUserTrafficStats(id))
+          : getMockUserTrafficStats(undefined)
+        handlers.onUpdate({ type: 'snapshot', items, sampled_at_ms: Date.now() })
+      }
+      emitMock()
+      mockTimer = window.setInterval(emitMock, 3000)
+      return
+    }
+
+    const params = new URLSearchParams()
+    if (cleanIds.length) {
+      params.set('node_ids', cleanIds.join(','))
+    }
+    const query = params.toString()
+    const streamURL = `${API_BASE}/hysteria/traffic-stats/stream${query ? `?${query}` : ''}`
+    source = new EventSource(streamURL, { withCredentials: true })
+
+    const handlePayload = (eventType: 'snapshot' | 'traffic') => (ev: MessageEvent) => {
+      if (closed) return
+      try {
+        const parsed = JSON.parse(String(ev.data || '{}')) as Partial<UserTrafficStreamEvent>
+        handlers.onUpdate({
+          type: eventType,
+          node_id: typeof parsed.node_id === 'number' ? parsed.node_id : undefined,
+          items: Array.isArray(parsed.items) ? parsed.items : [],
+          sampled_at_ms: typeof parsed.sampled_at_ms === 'number' ? parsed.sampled_at_ms : undefined,
+        })
+      } catch {
+        // Ignore malformed frames
+      }
+    }
+
+    source.addEventListener('snapshot', handlePayload('snapshot'))
+    source.addEventListener('traffic', handlePayload('traffic'))
+    source.onerror = () => {
+      if (!closed) {
+        handlers.onError?.()
+      }
+    }
+  })
+
+  return () => {
+    closed = true
+    if (mockTimer !== null) {
+      window.clearInterval(mockTimer)
+      mockTimer = null
+    }
+    if (source) {
+      source.close()
+      source = null
+    }
+  }
+}
+
 export async function fetchTrafficHistory(hours = 24, page = 1, pageSize = 12): Promise<TrafficOverviewResponse> {
   if (await shouldUseMockPanel()) {
     return getMockTrafficHistory(hours, page, pageSize)

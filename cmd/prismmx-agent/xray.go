@@ -127,9 +127,9 @@ func parseXrayUserStats(raw []byte) (map[string]map[string]int64, error) {
 			users[username] = map[string]int64{"rx": 0, "tx": 0}
 		}
 		switch parts[3] {
-		case "uplink":
-			users[username]["rx"] = value
 		case "downlink":
+			users[username]["rx"] = value
+		case "uplink":
 			users[username]["tx"] = value
 		}
 	}
@@ -210,11 +210,12 @@ func (a *agent) currentXrayStatus() (string, string) {
 }
 
 // xrayTrafficMap queries per-user traffic counters from the local Xray stats API.
-// Non-reset heartbeat reads are cached briefly to avoid spawning `xray api statsquery` every 2s.
+// Non-reset heartbeat reads are cached briefly (1.5s) to deduplicate burst reads
+// without colliding with 3s fast heartbeats or 10s normal heartbeats.
 func (a *agent) xrayTrafficMap(reset bool) (map[string]interface{}, error) {
 	if !reset {
 		a.xrayStatsMu.Lock()
-		if a.xrayStatsCache != nil && time.Since(a.xrayStatsCachedAt) < 10*time.Second {
+		if a.xrayStatsCache != nil && time.Since(a.xrayStatsCachedAt) < 1500*time.Millisecond {
 			cached := make(map[string]interface{}, len(a.xrayStatsCache))
 			for username, raw := range a.xrayStatsCache {
 				if counters, ok := raw.(map[string]int64); ok {

@@ -22,7 +22,7 @@ const (
 	agentStatusOnline   = "online"
 	agentStatusOffline  = "offline"
 	agentStatusError    = "error"
-	currentAgentVersion = "0.1.15"
+	currentAgentVersion = "0.1.16"
 
 	taskStatusPending = "pending"
 	taskStatusRunning = "running"
@@ -68,14 +68,20 @@ type cachedCPUProtection struct {
 	expiresAt time.Time
 }
 
+type pollWaiterEntry struct {
+	nodeID int64
+	ch     chan struct{}
+}
+
 type agentService struct {
 	db          *sql.DB
 	cfg         *Config
 	waiterMu    sync.Mutex
 	taskWaiters map[int64][]chan struct{}
 
-	pollMu      sync.Mutex
-	pollWaiters map[string][]chan struct{}
+	pollMu        sync.Mutex
+	pollWaiters   map[string][]pollWaiterEntry
+	fastWakeNodes map[int64]bool
 
 	authCacheMu sync.RWMutex
 	authCache   map[string]cachedAgentAuth
@@ -85,34 +91,39 @@ type agentService struct {
 
 	lastXrayMsgMu sync.RWMutex
 	lastXrayMsg   map[int64]string
+
+	lastSysMetricsMu sync.RWMutex
+	lastSysMetrics   map[int64]any
 }
 
 func newAgentService(db *sql.DB, cfg *Config) *agentService {
 	return &agentService{
-		db:           db,
-		cfg:          cfg,
-		taskWaiters:  make(map[int64][]chan struct{}),
-		pollWaiters:  make(map[string][]chan struct{}),
-		authCache:    make(map[string]cachedAgentAuth),
-		cpuProtCache: make(map[int64]cachedCPUProtection),
-		lastXrayMsg:  make(map[int64]string),
+		db:             db,
+		cfg:            cfg,
+		taskWaiters:    make(map[int64][]chan struct{}),
+		pollWaiters:    make(map[string][]pollWaiterEntry),
+		fastWakeNodes:  make(map[int64]bool),
+		authCache:      make(map[string]cachedAgentAuth),
+		cpuProtCache:   make(map[int64]cachedCPUProtection),
+		lastXrayMsg:    make(map[int64]string),
+		lastSysMetrics: make(map[int64]any),
 	}
 }
 
-func (s *agentService) registerPollWaiter(agentID string) (chan struct{}, func()) {
+func (s *agentService) registerPollWaiter(agentID string, nodeID int64) (chan struct{}, func()) {
 	ch := make(chan struct{})
 	s.pollMu.Lock()
 	if s.pollWaiters == nil {
-		s.pollWaiters = make(map[string][]chan struct{})
+		s.pollWaiters = make(map[string][]pollWaiterEntry)
 	}
-	s.pollWaiters[agentID] = append(s.pollWaiters[agentID], ch)
+	s.pollWaiters[agentID] = append(s.pollWaiters[agentID], pollWaiterEntry{nodeID: nodeID, ch: ch})
 	s.pollMu.Unlock()
 
 	cleanup := func() {
 		s.pollMu.Lock()
 		waiters := s.pollWaiters[agentID]
 		for i, w := range waiters {
-			if w == ch {
+			if w.ch == ch {
 				waiters = append(waiters[:i], waiters[i+1:]...)
 				break
 			}
@@ -135,9 +146,64 @@ func (s *agentService) notifyPollWaiters(agentID string) {
 	waiters := s.pollWaiters[agentID]
 	delete(s.pollWaiters, agentID)
 	s.pollMu.Unlock()
-	for _, ch := range waiters {
+	for _, w := range waiters {
+		close(w.ch)
+	}
+}
+
+// notifyFastHeartbeatWake wakes sleeping task long-poll requests for the target nodes
+// (or all currently waiting agents when nodeIDs is empty) so they immediately pick up
+// a temporary fast-heartbeat lease without waiting for the 10s heartbeat cycle.
+func (s *agentService) notifyFastHeartbeatWake(nodeIDs []int64) {
+	if s == nil {
+		return
+	}
+	filter := make(map[int64]bool, len(nodeIDs))
+	for _, id := range nodeIDs {
+		if id > 0 {
+			filter[id] = true
+		}
+	}
+
+	var toClose []chan struct{}
+	s.pollMu.Lock()
+	if s.fastWakeNodes == nil {
+		s.fastWakeNodes = make(map[int64]bool)
+	}
+	for agentID, waiters := range s.pollWaiters {
+		var kept []pollWaiterEntry
+		for _, w := range waiters {
+			if len(filter) == 0 || filter[w.nodeID] {
+				s.fastWakeNodes[w.nodeID] = true
+				toClose = append(toClose, w.ch)
+			} else {
+				kept = append(kept, w)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.pollWaiters, agentID)
+		} else {
+			s.pollWaiters[agentID] = kept
+		}
+	}
+	s.pollMu.Unlock()
+
+	for _, ch := range toClose {
 		close(ch)
 	}
+}
+
+func (s *agentService) consumeFastHeartbeatWake(nodeID int64) bool {
+	if s == nil || nodeID < 1 {
+		return false
+	}
+	s.pollMu.Lock()
+	woke := s.fastWakeNodes[nodeID]
+	if woke {
+		delete(s.fastWakeNodes, nodeID)
+	}
+	s.pollMu.Unlock()
+	return woke
 }
 
 func (s *agentService) invalidateAuthCacheByAgentID(agentID string) {
@@ -539,9 +605,24 @@ func (s *agentService) register(ctx context.Context, record map[string]any, payl
 func (s *agentService) heartbeat(ctx context.Context, record map[string]any, payload map[string]any, ip string) (map[string]any, error) {
 	nodeID := int64Value(record["node_id"])
 	storedPayload := cloneMap(payload)
-	if _, hasSingle := storedPayload["system_metrics"]; !hasSingle {
+	if rawSingle, hasSingle := storedPayload["system_metrics"]; !hasSingle || rawSingle == nil {
 		if rawBatch, ok := storedPayload["metrics_batch"].([]any); ok && len(rawBatch) > 0 {
 			storedPayload["system_metrics"] = rawBatch[len(rawBatch)-1]
+		}
+	}
+	if curMetrics, hasMetrics := storedPayload["system_metrics"]; hasMetrics && curMetrics != nil {
+		s.lastSysMetricsMu.Lock()
+		if s.lastSysMetrics == nil {
+			s.lastSysMetrics = make(map[int64]any)
+		}
+		s.lastSysMetrics[nodeID] = curMetrics
+		s.lastSysMetricsMu.Unlock()
+	} else {
+		s.lastSysMetricsMu.RLock()
+		prevMetrics := s.lastSysMetrics[nodeID]
+		s.lastSysMetricsMu.RUnlock()
+		if prevMetrics != nil {
+			storedPayload["system_metrics"] = prevMetrics
 		}
 	}
 	delete(storedPayload, "metrics_batch")
@@ -634,9 +715,13 @@ func (s *agentService) pullTaskWithWait(ctx context.Context, record map[string]a
 	deadline := time.NewTimer(time.Duration(waitSeconds) * time.Second)
 	defer deadline.Stop()
 	agentID := toString(record["agent_id"])
+	nodeID := int64Value(record["node_id"])
 
 	for {
-		waitCh, cleanup := s.registerPollWaiter(agentID)
+		if s.consumeFastHeartbeatWake(nodeID) {
+			return nil, nil
+		}
+		waitCh, cleanup := s.registerPollWaiter(agentID, nodeID)
 		task, err = s.pullTask(ctx, record)
 		if err != nil || task != nil {
 			cleanup()
@@ -651,6 +736,9 @@ func (s *agentService) pullTaskWithWait(ctx context.Context, record map[string]a
 			return nil, nil
 		case <-waitCh:
 			cleanup()
+			if s.consumeFastHeartbeatWake(nodeID) {
+				return nil, nil
+			}
 		}
 	}
 }

@@ -44,6 +44,7 @@ type App struct {
 	settings        *systemSettingsStore
 	hysteria        *hysteriaService
 	routingRules    *routingRulesService
+	realtimeTraffic *realtimeTrafficHub
 	jobs            *jobManager
 	remote          *remoteExecutor
 	sshKeys         *sshKeyUploadService
@@ -103,8 +104,10 @@ func NewServer(config Config, logger *PanelLogger) (*http.Server, error) {
 	jobs := newJobManager(config)
 
 	routingRules := newRoutingRulesService(db, settings)
+	realtimeTraffic := newRealtimeTrafficHub()
 	hysteria := newHysteriaService(db, &config, sshKeys, remote, agents)
 	hysteria.routingRules = routingRules
+	hysteria.realtime = realtimeTraffic
 
 	app := &App{
 		config:          &config,
@@ -118,6 +121,7 @@ func NewServer(config Config, logger *PanelLogger) (*http.Server, error) {
 		settings:        settings,
 		hysteria:        hysteria,
 		routingRules:    routingRules,
+		realtimeTraffic: realtimeTraffic,
 		jobs:            jobs,
 		remote:          remote,
 		sshKeys:         sshKeys,
@@ -282,6 +286,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /api/hysteria/online", a.handleOnlineClients)
 	mux.HandleFunc("GET /api/hysteria/streams", a.handleStreams)
 	mux.HandleFunc("GET /api/hysteria/traffic-stats", a.handleUserTrafficStats)
+	mux.HandleFunc("GET /api/hysteria/traffic-stats/stream", a.handleUserTrafficStatsStream)
 	mux.HandleFunc("GET /api/hysteria/traffic-history", a.handleTrafficHistory)
 	mux.HandleFunc("GET /api/hysteria/logs", a.handleHysteriaLogs)
 	mux.HandleFunc("POST /api/hysteria/install", a.handleHysteriaInstall)
@@ -663,6 +668,20 @@ func (a *App) handleAgentHeartbeat(writer http.ResponseWriter, request *http.Req
 		return
 	}
 	nodeID := int64Value(record["node_id"])
+	heartbeatNow := time.Now()
+	if a.realtimeTraffic != nil {
+		userTraffic := mapValue(payload["user_traffic"])
+		a.realtimeTraffic.recordHeartbeat(nodeID, userTraffic, heartbeatNow)
+		if a.hysteria != nil && a.realtimeTraffic.hasSubscribersForNode(nodeID) {
+			if items, buildErr := a.hysteria.buildRealtimeUserTrafficStats(request.Context(), nodeID, userTraffic, nil); buildErr == nil {
+				a.realtimeTraffic.publishNodeItems(nodeID, items, heartbeatNow.UnixMilli())
+			}
+		}
+		if fastSec, fastTTL := a.realtimeTraffic.fastHeartbeatLease(nodeID); fastSec > 0 {
+			result["fast_report_interval_seconds"] = fastSec
+			result["fast_report_duration_seconds"] = fastTTL
+		}
+	}
 	if rawBatch, ok := payload["metrics_batch"]; ok && rawBatch != nil {
 		if encoded, encErr := json.Marshal(rawBatch); encErr == nil {
 			var batch []nodemonitor.Metrics
@@ -753,7 +772,14 @@ func (a *App) handleAgentPullTask(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, http.StatusUnauthorized, "Agent 拉取任务失败")
 		return
 	}
-	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: map[string]any{"task": task}})
+	respData := map[string]any{"task": task}
+	if a.realtimeTraffic != nil {
+		if fastSec, fastTTL := a.realtimeTraffic.fastHeartbeatLease(int64Value(record["node_id"])); fastSec > 0 {
+			respData["fast_report_interval_seconds"] = fastSec
+			respData["fast_report_duration_seconds"] = fastTTL
+		}
+	}
+	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: respData})
 }
 
 func (a *App) handleAgentCompleteTask(writer http.ResponseWriter, request *http.Request) {
@@ -1555,6 +1581,111 @@ func (a *App) handleUserTrafficStats(writer http.ResponseWriter, request *http.R
 		return
 	}
 	a.writeJSON(writer, http.StatusOK, apiEnvelope{Success: true, Data: result})
+}
+
+func (a *App) handleUserTrafficStatsStream(writer http.ResponseWriter, request *http.Request) {
+	user, ok := requireUser(request.Context(), a.auth, writer, request)
+	if !ok || !requirePermission(user, "user.view", writer) {
+		return
+	}
+	if a.realtimeTraffic == nil || a.hysteria == nil {
+		writeError(writer, http.StatusServiceUnavailable, "实时速率服务不可用")
+		return
+	}
+	flusher, ok := writer.(http.Flusher)
+	if !ok {
+		writeError(writer, http.StatusInternalServerError, "当前连接不支持实时流推送")
+		return
+	}
+
+	var nodeIDs []int64
+	seenNodes := make(map[int64]bool)
+	for _, raw := range readCSVQuery(request, "node_ids") {
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil && parsed > 0 && !seenNodes[parsed] {
+			seenNodes[parsed] = true
+			nodeIDs = append(nodeIDs, parsed)
+		}
+	}
+	if len(nodeIDs) == 0 {
+		if single := readOptionalNodeID(request); single > 0 {
+			nodeIDs = []int64{single}
+		}
+	}
+
+	_ = http.NewResponseController(writer).SetWriteDeadline(time.Time{})
+	writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	writer.Header().Set("Cache-Control", "no-cache, no-transform")
+	writer.Header().Set("Connection", "keep-alive")
+	writer.Header().Set("X-Accel-Buffering", "no")
+	writer.WriteHeader(http.StatusOK)
+
+	subCh, unsubscribe := a.realtimeTraffic.subscribe(nodeIDs)
+	defer unsubscribe()
+
+	if a.agents != nil {
+		a.agents.notifyFastHeartbeatWake(nodeIDs)
+	}
+
+	writeSSE := func(eventName string, payload any) bool {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return true
+		}
+		if _, err := writer.Write([]byte("event: " + eventName + "\ndata: ")); err != nil {
+			return false
+		}
+		if _, err := writer.Write(encoded); err != nil {
+			return false
+		}
+		if _, err := writer.Write([]byte("\n\n")); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	snapshotNodeIDs := nodeIDs
+	if len(snapshotNodeIDs) == 0 {
+		if nodes, err := a.hysteria.listStoredNodes(request.Context()); err == nil {
+			for _, node := range nodes {
+				if a.hysteria.shouldUseAgent(node) {
+					snapshotNodeIDs = append(snapshotNodeIDs, node.ID)
+				}
+			}
+		}
+	}
+	initialItems := make([]map[string]any, 0)
+	for _, nid := range snapshotNodeIDs {
+		if items, err := a.hysteria.getCachedAgentUserTrafficStats(request.Context(), nid, nil); err == nil && len(items) > 0 {
+			initialItems = append(initialItems, items...)
+		}
+	}
+	if !writeSSE("snapshot", realtimeTrafficEvent{
+		Type:        "snapshot",
+		Items:       initialItems,
+		SampledAtMS: time.Now().UnixMilli(),
+	}) {
+		return
+	}
+
+	keepalive := time.NewTicker(20 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-request.Context().Done():
+			return
+		case ev := <-subCh:
+			if !writeSSE("traffic", ev) {
+				return
+			}
+		case <-keepalive.C:
+			if _, err := writer.Write([]byte(": keepalive\n\n")); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }
 
 func (a *App) handleTrafficHistory(writer http.ResponseWriter, request *http.Request) {

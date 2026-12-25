@@ -35,6 +35,7 @@ import {
   fetchLogicalUsers,
   fetchUserSubscriptionInfo,
   fetchUserTrafficStats,
+  subscribeUserTrafficStream,
   fetchTrafficHistory,
   installHysteria,
   performServiceAction,
@@ -49,7 +50,7 @@ import {
   updateAdmin,
   updateUser,
 } from './services/hysteriaService'
-import type { RealityProbeResult } from './services/hysteriaService'
+import type { RealityProbeResult, UserTrafficStreamEvent } from './services/hysteriaService'
 import { applyMockPanelConfig, getMockNodeRuntimeStatuses, isMockPanelEnabled } from './services/mockPanelData'
 import { fetchSetupStatus, initializeSetup } from './services/setupService'
 import { checkVersion, upgradeVersion } from './services/versionService'
@@ -707,6 +708,7 @@ let userTrafficStatsInFlight = false
 let toastTimer: number | null = null
 let nodeStatusSyncTimer: number | null = null
 let userTrafficStatsTimer: number | null = null
+let stopUserTrafficStream: (() => void) | null = null
 let previousUserTrafficSnapshot: UserTrafficSnapshot | null = null
 let trafficChart: ECharts | null = null
 
@@ -1092,6 +1094,10 @@ function stopAuditLogAutoRefreshTimer() {
 }
 
 function stopUserTrafficStatsTimer(resetSnapshot = true) {
+  if (stopUserTrafficStream) {
+    stopUserTrafficStream()
+    stopUserTrafficStream = null
+  }
   if (userTrafficStatsTimer !== null) {
     window.clearInterval(userTrafficStatsTimer)
     userTrafficStatsTimer = null
@@ -1103,16 +1109,32 @@ function stopUserTrafficStatsTimer(resetSnapshot = true) {
   userTrafficRates.value = {}
 }
 
+function applyUserTrafficStreamEvent(event: UserTrafficStreamEvent) {
+  if (!hasPermission('user.view')) return
+  let merged: UserTrafficStats[]
+  if (event.type === 'traffic' && event.node_id && event.node_id > 0) {
+    const others = userTrafficStats.value.filter((item) => item.node_id !== event.node_id)
+    merged = [...others, ...event.items]
+  } else {
+    merged = event.items
+  }
+  userTrafficStats.value = merged
+  updateUserTrafficRates(merged)
+}
+
 function startUserTrafficStatsAutoRefresh() {
   stopUserTrafficStatsTimer(false)
-  if (!session.value || currentSection.value !== 'users' || !hasPermission('user.view')) {
+  if (!session.value || currentSection.value !== 'users' || !hasPermission('user.view') || document.hidden) {
     return
   }
 
-  userTrafficStatsTimer = window.setInterval(() => {
-    if (document.hidden || userTrafficStatsInFlight) return
-    void loadUserTrafficStats(false)
-  }, 2000)
+  const nodeIds = [...new Set(users.value.map((user) => user.node_id))].filter((id) => id > 0)
+  stopUserTrafficStream = subscribeUserTrafficStream(nodeIds, {
+    onUpdate: (event) => {
+      if (currentSection.value !== 'users' || document.hidden) return
+      applyUserTrafficStreamEvent(event)
+    },
+  })
 }
 
 async function loadUserTrafficStats(force = true) {
@@ -1169,10 +1191,27 @@ function updateUserTrafficRates(stats: UserTrafficStats[]) {
     const key = userTrafficKey(stat.node_id, stat.username)
     nextSnapshot.stats[key] = { rx, tx }
 
+    if (typeof stat.rx_bps === 'number' && Number.isFinite(stat.rx_bps) && typeof stat.tx_bps === 'number' && Number.isFinite(stat.tx_bps)) {
+      nextRates[key] = {
+        rxMbps: bytesPerSecondToMbps(stat.rx_bps),
+        txMbps: bytesPerSecondToMbps(stat.tx_bps),
+      }
+      continue
+    }
+
     const previous = previousUserTrafficSnapshot?.stats[key]
     if (!previous || elapsedSeconds <= 0 || rx < previous.rx || tx < previous.tx) {
       nextRates[key] = { rxMbps: null, txMbps: null }
       continue
+    }
+
+    if (rx === previous.rx && tx === previous.tx && elapsedSeconds < 15) {
+      const existingRate = userTrafficRates.value[key]
+      if (existingRate) {
+        nextSnapshot.stats[key] = previous
+        nextRates[key] = existingRate
+        continue
+      }
     }
 
     nextRates[key] = {
@@ -1721,6 +1760,9 @@ async function loadUsers(page = userPage.value) {
   userPage.value = result.pagination.page
   usersLoaded.value = true
   await loadUserTrafficStats()
+  if (currentSection.value === 'users') {
+    startUserTrafficStatsAutoRefresh()
+  }
 }
 
 async function loadAuditLogs(page = auditLogPage.value, force = true) {
@@ -1904,7 +1946,13 @@ async function performUpgrade(): Promise<void> {
 }
 
 function handleAppVisibilityChange() {
-  if (document.hidden || !session.value) return
+  if (!session.value) return
+  if (document.hidden) {
+    if (currentSection.value === 'users') {
+      stopUserTrafficStatsTimer(false)
+    }
+    return
+  }
   if (currentSection.value === 'logsAudit' && realtimeLogRefreshEnabled.value) {
     if (activeLogTab.value === 'logs' && hasPermission('logs.view') && !logsInFlight) {
       void loadLogs(false)
@@ -1912,8 +1960,8 @@ function handleAppVisibilityChange() {
     if (activeLogTab.value === 'audit' && hasPermission('audit.view') && !auditLogsInFlight) {
       void loadAuditLogs(auditLogPage.value, false)
     }
-  } else if (currentSection.value === 'users' && hasPermission('user.view') && !userTrafficStatsInFlight) {
-    void loadUserTrafficStats(false)
+  } else if (currentSection.value === 'users' && hasPermission('user.view')) {
+    startUserTrafficStatsAutoRefresh()
   }
 }
 

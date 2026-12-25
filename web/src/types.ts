@@ -310,6 +310,9 @@ export interface UserTrafficStats {
   username: string
   rx: number
   tx: number
+  rx_bps?: number
+  tx_bps?: number
+  sampled_at_ms?: number
   live_used_bytes?: number
   live_used_gb?: number
   rx_human: string

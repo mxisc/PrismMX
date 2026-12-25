@@ -28,7 +28,7 @@ import (
 	"time"
 )
 
-const agentVersion = "0.1.15"
+const agentVersion = "0.1.16"
 const logDir = "/var/log/prismmx-agent"
 const agentLogPath = logDir + "/agent.log"
 const hysteriaLogPath = logDir + "/hysteria.log"
@@ -130,16 +130,18 @@ type runtimeSyncConfig struct {
 }
 
 type heartbeatResponse struct {
-	CPUProtection           *cpuProtectionConfig `json:"cpu_protection,omitempty"`
-	ReportIntervalSeconds   *int                 `json:"report_interval_seconds,omitempty"`
-	WatchdogIntervalSeconds *int                 `json:"watchdog_interval_seconds,omitempty"`
-	UDPBufferMB             *int                 `json:"udp_buffer_mb,omitempty"`
-	PortHop                 *portHopConfig       `json:"port_hop,omitempty"`
-	Runtime                 *runtimeSyncConfig   `json:"runtime,omitempty"`
-	ConfigVersion           string               `json:"config_version,omitempty"`
-	Ok                      bool                 `json:"ok"`
-	PanelAPIBaseURL         string               `json:"panel_api_base_url,omitempty"`
-	Upgrade                 *agentUpgradeInfo    `json:"upgrade"`
+	CPUProtection             *cpuProtectionConfig `json:"cpu_protection,omitempty"`
+	ReportIntervalSeconds     *int                 `json:"report_interval_seconds,omitempty"`
+	FastReportIntervalSeconds int                  `json:"fast_report_interval_seconds,omitempty"`
+	FastReportDurationSeconds int                  `json:"fast_report_duration_seconds,omitempty"`
+	WatchdogIntervalSeconds   *int                 `json:"watchdog_interval_seconds,omitempty"`
+	UDPBufferMB               *int                 `json:"udp_buffer_mb,omitempty"`
+	PortHop                   *portHopConfig       `json:"port_hop,omitempty"`
+	Runtime                   *runtimeSyncConfig   `json:"runtime,omitempty"`
+	ConfigVersion             string               `json:"config_version,omitempty"`
+	Ok                        bool                 `json:"ok"`
+	PanelAPIBaseURL           string               `json:"panel_api_base_url,omitempty"`
+	Upgrade                   *agentUpgradeInfo    `json:"upgrade"`
 }
 
 type agentUpgradeInfo struct {
@@ -148,7 +150,9 @@ type agentUpgradeInfo struct {
 }
 
 type pullTaskResponse struct {
-	Task *task `json:"task"`
+	Task                      *task `json:"task"`
+	FastReportIntervalSeconds int   `json:"fast_report_interval_seconds,omitempty"`
+	FastReportDurationSeconds int   `json:"fast_report_duration_seconds,omitempty"`
 }
 
 type task struct {
@@ -196,6 +200,7 @@ type agent struct {
 	networkMu        sync.Mutex
 	watchdogNotifyCh          chan struct{}
 	heartbeatIntervalNotifyCh chan struct{}
+	heartbeatWakeCh           chan struct{}
 	monitorMu                 sync.RWMutex
 	latestMetrics             *nodemonitor.Metrics
 	pendingMetrics            []nodemonitor.Metrics
@@ -204,15 +209,17 @@ type agent struct {
 	cfg                       config
 	client                    *http.Client
 
-	mu                   sync.Mutex
-	registered           bool
-	lastHeartbeatSuccess time.Time
-	heartbeatGuardActive bool
-	selfUninstalling     bool
-	selfUpgrading        bool
-	lastConfigVersion    string
-	lastServiceMsgHash   string
-	lastXrayMsgHash      string
+	mu                        sync.Mutex
+	registered                bool
+	lastHeartbeatSuccess      time.Time
+	heartbeatGuardActive      bool
+	selfUninstalling          bool
+	selfUpgrading             bool
+	lastConfigVersion         string
+	lastServiceMsgHash        string
+	lastXrayMsgHash           string
+	fastReportIntervalSeconds int
+	fastReportUntil           time.Time
 
 	authMu                 sync.RWMutex
 	localAuthUsers         map[string]localAuthUser
@@ -517,6 +524,15 @@ func (a *agent) heartbeatIntervalSignalChan() chan struct{} {
 	return a.heartbeatIntervalNotifyCh
 }
 
+func (a *agent) heartbeatWakeSignalChan() chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.heartbeatWakeCh == nil {
+		a.heartbeatWakeCh = make(chan struct{}, 1)
+	}
+	return a.heartbeatWakeCh
+}
+
 func (a *agent) getReportInterval() time.Duration {
 	a.mu.Lock()
 	seconds := a.cfg.ReportIntervalSeconds
@@ -525,6 +541,66 @@ func (a *agent) getReportInterval() time.Duration {
 		seconds = defaultReportIntervalSeconds
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+func (a *agent) effectiveReportInterval() time.Duration {
+	a.mu.Lock()
+	base := a.cfg.ReportIntervalSeconds
+	fastSec := a.fastReportIntervalSeconds
+	fastUntil := a.fastReportUntil
+	a.mu.Unlock()
+	if base < 2 {
+		base = defaultReportIntervalSeconds
+	}
+	if fastSec >= 2 && fastSec < base && time.Now().Before(fastUntil) {
+		return time.Duration(fastSec) * time.Second
+	}
+	return time.Duration(base) * time.Second
+}
+
+// applyFastReportLease adjusts the in-memory heartbeat cadence temporarily while an admin
+// watches realtime user traffic, without modifying persisted config or offline grace windows.
+func (a *agent) applyFastReportLease(intervalSeconds int, durationSeconds int, wakeImmediate bool) {
+	now := time.Now()
+	a.mu.Lock()
+	wasFast := a.fastReportIntervalSeconds >= 2 && now.Before(a.fastReportUntil)
+	prevInterval := a.fastReportIntervalSeconds
+	var changed bool
+	if intervalSeconds < 2 {
+		if a.fastReportIntervalSeconds != 0 || !a.fastReportUntil.IsZero() {
+			a.fastReportIntervalSeconds = 0
+			a.fastReportUntil = time.Time{}
+			changed = true
+		}
+	} else {
+		if durationSeconds < 5 {
+			durationSeconds = 30
+		}
+		if durationSeconds > 120 {
+			durationSeconds = 120
+		}
+		a.fastReportIntervalSeconds = intervalSeconds
+		a.fastReportUntil = now.Add(time.Duration(durationSeconds) * time.Second)
+		if !wasFast || prevInterval != intervalSeconds {
+			changed = true
+		}
+	}
+	intervalCh := a.heartbeatIntervalNotifyCh
+	wakeCh := a.heartbeatWakeCh
+	a.mu.Unlock()
+
+	if changed && intervalCh != nil {
+		select {
+		case intervalCh <- struct{}{}:
+		default:
+		}
+	}
+	if wakeImmediate && !wasFast && intervalSeconds >= 2 && wakeCh != nil {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (a *agent) updateReportInterval(nextSeconds int) error {
@@ -589,37 +665,60 @@ func (a *agent) run() error {
 	}()
 
 	intervalNotifyCh := a.heartbeatIntervalSignalChan()
-	heartbeatTicker := time.NewTicker(a.getReportInterval())
+	wakeCh := a.heartbeatWakeSignalChan()
+	activeInterval := a.effectiveReportInterval()
+	heartbeatTicker := time.NewTicker(activeInterval)
 	defer heartbeatTicker.Stop()
+
+	runHeartbeatCycle := func() bool {
+		if !a.isRegistered() {
+			if err := a.register(); err != nil {
+				if errors.Is(err, errNodeDeleted) {
+					a.scheduleSelfUninstall("panel marked node deleted")
+					return true
+				}
+				writeLog("warn", "register retry failed: %v", err)
+			} else {
+				a.markRegistered()
+				writeLog("info", "agent register retry succeeded")
+			}
+		}
+		if err := a.sendHeartbeat(); err != nil {
+			if errors.Is(err, errNodeDeleted) {
+				a.scheduleSelfUninstall("panel marked node deleted")
+				return true
+			}
+			writeLog("warn", "heartbeat failed: %v", err)
+			a.handleHeartbeatFailure()
+		} else {
+			a.noteHeartbeatSuccess()
+		}
+		return false
+	}
 
 	for {
 		select {
 		case <-taskExitCh:
 			return nil
 		case <-intervalNotifyCh:
-			heartbeatTicker.Reset(a.getReportInterval())
-		case <-heartbeatTicker.C:
-			if !a.isRegistered() {
-				if err := a.register(); err != nil {
-					if errors.Is(err, errNodeDeleted) {
-						a.scheduleSelfUninstall("panel marked node deleted")
-						return nil
-					}
-					writeLog("warn", "register retry failed: %v", err)
-				} else {
-					a.markRegistered()
-					writeLog("info", "agent register retry succeeded")
-				}
+			if next := a.effectiveReportInterval(); next != activeInterval {
+				heartbeatTicker.Reset(next)
+				activeInterval = next
 			}
-			if err := a.sendHeartbeat(); err != nil {
-				if errors.Is(err, errNodeDeleted) {
-					a.scheduleSelfUninstall("panel marked node deleted")
-					return nil
-				}
-				writeLog("warn", "heartbeat failed: %v", err)
-				a.handleHeartbeatFailure()
-			} else {
-				a.noteHeartbeatSuccess()
+		case <-wakeCh:
+			if runHeartbeatCycle() {
+				return nil
+			}
+			next := a.effectiveReportInterval()
+			heartbeatTicker.Reset(next)
+			activeInterval = next
+		case <-heartbeatTicker.C:
+			if runHeartbeatCycle() {
+				return nil
+			}
+			if next := a.effectiveReportInterval(); next != activeInterval {
+				heartbeatTicker.Reset(next)
+				activeInterval = next
 			}
 		}
 	}
@@ -884,6 +983,8 @@ func (a *agent) sendHeartbeat() error {
 	}
 	a.mu.Unlock()
 
+	a.applyFastReportLease(response.FastReportIntervalSeconds, response.FastReportDurationSeconds, false)
+
 	allSynced := true
 	if response.PanelAPIBaseURL != "" {
 		if err := a.updatePanelAPIBaseURL(response.PanelAPIBaseURL); err != nil {
@@ -1064,6 +1165,9 @@ func (a *agent) processNextTaskLongPoll(ctx context.Context, client *http.Client
 	}
 	if err := a.postJSONWithClient(ctx, client, "/agent/tasks/pull", reqPayload, &response); err != nil {
 		return false, err
+	}
+	if response.FastReportIntervalSeconds > 0 {
+		a.applyFastReportLease(response.FastReportIntervalSeconds, response.FastReportDurationSeconds, true)
 	}
 
 	if response.Task == nil || response.Task.ID < 1 {

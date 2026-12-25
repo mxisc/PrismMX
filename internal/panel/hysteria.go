@@ -33,6 +33,7 @@ type hysteriaService struct {
 	remote       *remoteExecutor
 	agents       *agentService
 	routingRules *routingRulesService
+	realtime     *realtimeTrafficHub
 
 	nodeCacheMu sync.RWMutex
 	nodeCache   map[int64]cachedNode
@@ -1140,10 +1141,16 @@ func (s *hysteriaService) getCachedAgentUserTrafficStats(ctx context.Context, no
 		return []map[string]any{}, err
 	}
 	payload := mapValue(agent["last_payload_json"])
-	return s.buildRealtimeUserTrafficStats(ctx, nodeID, mapValue(payload["user_traffic"]), usernames)
+	reportInterval := maxInt(intValue(agent["report_interval_seconds"]), 10)
+	staleAfter := time.Duration(reportInterval*agentOfflineGraceMultiplier) * time.Second
+	return s.buildRealtimeUserTrafficStatsWithStale(ctx, nodeID, mapValue(payload["user_traffic"]), usernames, staleAfter)
 }
 
 func (s *hysteriaService) buildRealtimeUserTrafficStats(ctx context.Context, nodeID int64, payload map[string]any, usernames []string) ([]map[string]any, error) {
+	return s.buildRealtimeUserTrafficStatsWithStale(ctx, nodeID, payload, usernames, realtimeTrafficStaleMin)
+}
+
+func (s *hysteriaService) buildRealtimeUserTrafficStatsWithStale(ctx context.Context, nodeID int64, payload map[string]any, usernames []string, staleAfter time.Duration) ([]map[string]any, error) {
 	items := buildUserTrafficStatsItems(nodeID, payload, usernames)
 	users, err := s.listUsers(ctx, nodeID)
 	if err != nil {
@@ -1154,7 +1161,15 @@ func (s *hysteriaService) buildRealtimeUserTrafficStats(ctx context.Context, nod
 		usersByUsername[user.Username] = user
 	}
 	for _, item := range items {
-		user, ok := usersByUsername[toString(item["username"])]
+		username := toString(item["username"])
+		if s.realtime != nil {
+			if rxBps, txBps, sampledAtMS, ok := s.realtime.rateFor(nodeID, username, staleAfter); ok {
+				item["rx_bps"] = rxBps
+				item["tx_bps"] = txBps
+				item["sampled_at_ms"] = sampledAtMS
+			}
+		}
+		user, ok := usersByUsername[username]
 		if !ok {
 			continue
 		}
