@@ -10,13 +10,13 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"prismmx/internal/nodemonitor"
 	"net/http"
 	"net/mail"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"prismmx/internal/nodemonitor"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1111,9 +1111,9 @@ func (a *App) handleUpdateSystemSettings(writer http.ResponseWriter, request *ht
 		return
 	}
 	a.logAudit(request.Context(), user, request, "system_settings.update", "system", "app", map[string]any{
-		"site_title":           a.config.SiteTitle,
-		"public_api_base_url":  a.config.PublicAPIBaseURL,
-		"site_icon_url":        a.config.SiteIconURL,
+		"site_title":             a.config.SiteTitle,
+		"public_api_base_url":    a.config.PublicAPIBaseURL,
+		"site_icon_url":          a.config.SiteIconURL,
 		"login_background_url":   loginBackgroundURL,
 		"console_background_url": consoleBackgroundURL,
 		"mock_panel_enabled":     a.config.MockPanel,
@@ -1615,9 +1615,9 @@ func (a *App) handleUserTrafficStatsStream(writer http.ResponseWriter, request *
 	_ = http.NewResponseController(writer).SetWriteDeadline(time.Time{})
 	writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	writer.Header().Set("Cache-Control", "no-cache, no-transform")
-	writer.Header().Set("Connection", "keep-alive")
 	writer.Header().Set("X-Accel-Buffering", "no")
 	writer.WriteHeader(http.StatusOK)
+	flusher.Flush()
 
 	subCh, unsubscribe := a.realtimeTraffic.subscribe(nodeIDs)
 	defer unsubscribe()
@@ -1668,7 +1668,7 @@ func (a *App) handleUserTrafficStatsStream(writer http.ResponseWriter, request *
 		return
 	}
 
-	keepalive := time.NewTicker(20 * time.Second)
+	keepalive := time.NewTicker(15 * time.Second)
 	defer keepalive.Stop()
 
 	for {
@@ -2731,6 +2731,16 @@ func (r *statusRecorder) WriteHeader(status int) {
 	r.ResponseWriter.WriteHeader(status)
 }
 
+func (r *statusRecorder) Flush() {
+	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 var gzipWriterPool = sync.Pool{
 	New: func() any {
 		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
@@ -2742,7 +2752,9 @@ func (a *App) gzipMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method == http.MethodHead ||
 			!strings.Contains(request.Header.Get("Accept-Encoding"), "gzip") ||
-			strings.HasPrefix(request.URL.Path, "/api/agent/download/") {
+			strings.HasPrefix(request.URL.Path, "/api/agent/download/") ||
+			request.URL.Path == "/api/hysteria/traffic-stats/stream" ||
+			strings.Contains(request.Header.Get("Accept"), "text/event-stream") {
 			next.ServeHTTP(writer, request)
 			return
 		}
@@ -2797,6 +2809,10 @@ func (w *gzipResponseWriter) Flush() {
 	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
 		flusher.Flush()
 	}
+}
+
+func (w *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func (w *gzipResponseWriter) close() {
